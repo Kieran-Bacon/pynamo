@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- `pynamo.types.UUID4Default`, a `UUID4` with a random default. It's published as the GraphQL `ID` scalar.
+
+### Changed
+
+- **Breaking:** `pynamo.types.UUID4` no longer has a default, so leaving it out raises a validation error. Use `UUID4Default` for fields that should be generated, or `UUID4 | None = None` for optional ones.
+
 ## [0.1.0b3] - 2026-11-28
 
 ### Added

@@ -118,9 +118,9 @@ Unions of more than one type besides `None`, `Literal`, `tuple`, and generics ot
 aren't generated. `Decimal` is published as `Float`, so clients see a double, which can
 lose precision.
 
-### Only `Id` and `UUID4` are published as `ID`
+### Only `Id`, `UUID4` and `UUID4Default` are published as `ID`
 
-Fields and arguments typed with `pynamo.types.Id` or `pynamo.types.UUID4` appear as the `ID` scalar in the schema. Any other identifier, such as a plain `str`, stays a `String`. They're recognised by the alias itself, so an alias of your own built on `str` is a `String` even if it holds IDs. `UUID4` is recognised by its validator, which pydantic moves off a field's type, so the schema puts a field's metadata back on its type before mapping it. AppSync handles `ID` and `String` values the same way; the difference only shows in the schema clients see.
+Fields and arguments typed with `pynamo.types.Id`, `pynamo.types.UUID4` or `pynamo.types.UUID4Default` appear as the `ID` scalar in the schema. Any other identifier, such as a plain `str`, stays a `String`. They're recognised by the alias itself, so an alias of your own built on `str` is a `String` even if it holds IDs. AppSync handles `ID` and `String` values the same way; the difference only shows in the schema clients see.
 
 ### Model properties are fields only when annotated
 
@@ -252,11 +252,11 @@ Handlers are plain functions called one record at a time, in batch order. `async
 
 ### Types with defaults are plain aliases
 
-`DatetimeNow` and `UUID4` are plain `Annotated` aliases rather than `type` statements, because pydantic ignores a `Field` default inside a `type` alias. The other types are `type` aliases. Either kind is used the same way as an annotation.
+`DatetimeNow` and `UUID4Default` are plain `Annotated` aliases rather than `type` statements, because pydantic ignores a `Field` default inside a `type` alias. The other types are `type` aliases. Either kind is used the same way as an annotation.
 
 ### `UUID4` is text, not `uuid.UUID`
 
-`UUID4` holds a `str`, as DynamoDB and key templates need text. It's checked to be a version 4 UUID and rewritten in lowercase hyphenated form, so `0C3E...` and `0c3e...` give the same key. Defaults aren't validated by pydantic, which is safe here as they're always generated as version 4.
+`UUID4` holds a `str`, as DynamoDB and key templates need text. It's checked to be a version 4 UUID and rewritten in lowercase hyphenated form, so `0C3E...` and `0c3e...` give the same key. `UUID4Default`'s defaults aren't validated by pydantic, which is safe here as they're always generated as version 4.
 
 ### `Id` rejects `#`
 

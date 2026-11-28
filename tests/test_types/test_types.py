@@ -16,6 +16,7 @@ from pynamo.types import (
     Id,
     Telephone,
     UKAddress,
+    UUID4Default,
 )
 
 # Two hours ahead of UTC, so conversion to UTC is visible
@@ -25,7 +26,7 @@ _PLUS_TWO = datetime.timezone(datetime.timedelta(hours=2))
 class Record(pydantic.BaseModel):
     """A model with one field of each type."""
 
-    record_id: UUID4
+    record_id: UUID4Default
     external_id: Id = "external"
     at: Datetime = datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)
     created: DatetimeNow
@@ -36,7 +37,7 @@ class Record(pydantic.BaseModel):
 class Booking(DynamoModel):
     """A stored model whose sort key is built from a Datetime."""
 
-    booking_id: UUID4
+    booking_id: UUID4Default
     starts: Datetime
 
     class Meta:
@@ -85,6 +86,30 @@ def test_uuid4_is_made_canonical(value: str):
 def test_uuid4_rejects_other_values(value: str):
     with pytest.raises(pydantic.ValidationError):
         Record(record_id=value)
+
+
+class Reference(pydantic.BaseModel):
+    """A model with a required and an optional UUID4."""
+
+    owner_id: UUID4
+    parent_id: UUID4 | None = None
+
+
+def test_uuid4_has_no_default():
+    with pytest.raises(pydantic.ValidationError) as error:
+        Reference.model_validate({})
+    assert [(e["loc"], e["type"]) for e in error.value.errors()] == [
+        (("owner_id",), "missing")
+    ]
+
+
+def test_required_and_optional_uuid4_are_validated():
+    value = "0C3E5D2A-1B4F-4A6E-8C9D-0E1F2A3B4C5D"
+    assert Reference(owner_id=value).owner_id == value.lower()
+    assert Reference(owner_id=value).parent_id is None
+    assert Reference(owner_id=value, parent_id=value).parent_id == value.lower()
+    with pytest.raises(pydantic.ValidationError):
+        Reference(owner_id=value, parent_id="not-a-uuid")
 
 
 @pytest.mark.parametrize("value", ["", "has space", "has#hash", "tab\there"])

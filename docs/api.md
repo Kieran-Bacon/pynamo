@@ -69,7 +69,7 @@ published under its converted Python name.
 | --- | --- |
 | `str`, `int`, `float`, `bool` | `String`, `Int`, `Float`, `Boolean` |
 | `Decimal` | `Float` |
-| `pynamo.types.Id`, `pynamo.types.UUID4` | `ID` |
+| `pynamo.types.Id`, `pynamo.types.UUID4`, `pynamo.types.UUID4Default` | `ID` |
 | `datetime`, `date`, `time` | `AWSDateTime`, `AWSDate`, `AWSTime` |
 | `dict`, `dict[K, V]` | `AWSJSON` |
 | `list[T]`, `set[T]`, `frozenset[T]` | `[T]` |

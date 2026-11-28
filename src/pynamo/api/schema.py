@@ -89,9 +89,6 @@ type _NamedType = (
 )
 """A named GraphQL type this module creates or uses."""
 
-# The metadata marking an `Annotated` alias as UUID4; pydantic may move it off the type
-_UUID4_METADATA = typing.get_args(UUID4)[1:]
-
 # The only `Page` fields published; `errors` holds raw items and validation errors
 _PAGE_FIELDS = ("items", "token")
 
@@ -129,11 +126,6 @@ class Unwrapped(NamedTuple):
     identifier: bool
 
 
-def _is_uuid4_metadata(metadata: tuple[Any, ...]) -> bool:
-    """Check whether `Annotated` metadata came from the `UUID4` alias."""
-    return any(item is marker for item in metadata for marker in _UUID4_METADATA)
-
-
 def unwrap_annotation(annotation: Any) -> Unwrapped:
     """Strip `Annotated`, type aliases and `None` from an annotation.
 
@@ -145,10 +137,9 @@ def unwrap_annotation(annotation: Any) -> Unwrapped:
     while True:
         if typing.get_origin(annotation) is Annotated:
             # Metadata such as pydantic constraints doesn't affect the GraphQL type
-            identifier = identifier or _is_uuid4_metadata(annotation.__metadata__)
             annotation = typing.get_args(annotation)[0]
         elif isinstance(annotation, TypeAliasType):
-            identifier = identifier or annotation is Id
+            identifier = identifier or annotation is UUID4 or annotation is Id
             annotation = annotation.__value__
         elif typing.get_origin(annotation) is UnionType:
             members = typing.get_args(annotation)
@@ -230,9 +221,8 @@ def model_fields(
                 f"{model.__name__} has an annotation that can't be resolved: {error}"
             ) from error
 
-    # Pydantic moves `Annotated` metadata onto the field, so it's restored to the type
     fields = {
-        name: ModelField(info.rebuild_annotation(), info.description)
+        name: ModelField(info.annotation, info.description)
         for name, info in model.model_fields.items()
     }
     if not input:

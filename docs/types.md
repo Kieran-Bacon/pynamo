@@ -4,12 +4,22 @@
 
 ```python
 from pynamo.models import DynamoModel, single_table_indexes
-from pynamo.types import UUID4, Datetime, DatetimeNow, Email, Id, Telephone, UKAddress
+from pynamo.types import (
+    UUID4,
+    Datetime,
+    DatetimeNow,
+    Email,
+    Id,
+    Telephone,
+    UKAddress,
+    UUID4Default,
+)
 
 
 class Customer(DynamoModel):
-    customer_id: UUID4
+    customer_id: UUID4Default
     account_ref: Id
+    referrer_id: UUID4 | None = None
     email: Email
     telephone: Telephone | None = None
     address: UKAddress | None = None
@@ -33,7 +43,11 @@ A `Datetime` that defaults to the time the model is constructed, for fields such
 
 ## `UUID4`
 
-A version 4 UUID, stored as text and defaulting to a new random UUID. A value given to it must be a version 4 UUID, and is rewritten in lowercase hyphenated form, so one ID always builds one key. In GraphQL it's an `ID`.
+A version 4 UUID, stored as text. A value given to it must be a version 4 UUID, and is rewritten in lowercase hyphenated form, so one ID always builds one key. It has no default, so leaving it out is an error; for an optional ID, write `UUID4 | None = None`. In GraphQL it's an `ID`.
+
+## `UUID4Default`
+
+A `UUID4` that defaults to a new random UUID, for a record's own ID.
 
 ## `Id`
 
