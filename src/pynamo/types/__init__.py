@@ -5,7 +5,8 @@ can be `put` without converting its attributes:
 
 - `Datetime` and `DatetimeNow` are stored as UTC ISO 8601 strings. Plain datetimes are
   stored as ISO text too, but keep their offset, so they don't sort in time order.
-- `UUID4` and `Id` are identifiers stored as text, safe to use in key templates.
+- `UUID4`, `UUID4Default` and `Id` are identifiers stored as text, safe to use in key
+  templates. Only `UUID4Default` generates a value when it's left out.
 - `Email` and `Telephone` are strings checked for their basic shape.
 - `UKAddress` is a UK postal address, stored as a map.
 """
@@ -56,10 +57,12 @@ def _check_uuid4(value: str) -> str:
     raise ValueError(f"UUID must be version 4, not version {parsed.version}")
 
 
-# A version 4 UUID stored as text, defaulting to a new random UUID; a plain alias
-UUID4 = Annotated[
-    str,
-    pydantic.AfterValidator(_check_uuid4),
+# A version 4 UUID stored as text, with no default
+type UUID4 = Annotated[str, pydantic.AfterValidator(_check_uuid4)]
+
+# A UUID4 defaulting to a new random UUID; a plain alias, as `type` drops defaults
+UUID4Default = Annotated[
+    UUID4,
     pydantic.Field(default_factory=lambda: str(uuid.uuid4())),
 ]
 
@@ -99,4 +102,5 @@ __all__ = [
     "Id",
     "Telephone",
     "UKAddress",
+    "UUID4Default",
 ]

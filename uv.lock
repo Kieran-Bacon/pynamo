@@ -13,7 +13,7 @@ wheels = [
 
 [[package]]
 name = "aws-pynamo"
-version = "0.1.0b3"
+version = "0.1.0b4"
 source = { editable = "." }
 dependencies = [
     { name = "boto3" },

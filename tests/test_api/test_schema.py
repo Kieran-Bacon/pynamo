@@ -13,7 +13,7 @@ from pynamo.api import AppSyncEvent, SchemaError
 from pynamo.api.resolvers import Resolver
 from pynamo.api.schema import build_schema, print_sdl
 from pynamo.models import DynamoModel, Page, single_table_indexes
-from pynamo.types import UUID4, Datetime, Email, Id, UKAddress
+from pynamo.types import UUID4, Datetime, Email, Id, UKAddress, UUID4Default
 
 
 class Post(DynamoModel):
@@ -176,6 +176,9 @@ def test_identifier_types_map_to_id():
         reference: Id
         parent_id: UUID4 | None = None
         aliases: list[Id] = []
+        owner_id: UUID4Default
+        group_id: UUID4Default | None = None
+        member_ids: list[UUID4Default] = []
         name: str
 
     def account(account_id: UUID4, reference: Id | None = None) -> Account:
@@ -187,6 +190,9 @@ def test_identifier_types_map_to_id():
     assert "reference: ID!" in sdl
     assert "parentId: ID\n" in sdl
     assert "aliases: [ID!]!" in sdl
+    assert "ownerId: ID!" in sdl
+    assert "groupId: ID\n" in sdl
+    assert "memberIds: [ID!]!" in sdl
     assert "name: String!" in sdl
     assert "account(accountId: ID!, reference: ID): Account!" in sdl
 
