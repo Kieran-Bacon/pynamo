@@ -8,6 +8,8 @@ All notable changes to this project are documented in this file.
 
 - `pynamo.types`, common field types that are safe to write to DynamoDB as they're dumped: `Datetime` (timezone-aware, stored as UTC ISO 8601 text), `DatetimeNow`, `UUID4` (a validated version 4 UUID with a random default), `Id`, `Email`, `Telephone` and the `UKAddress` model.
 
+- Floats and datetimes are converted automatically when sent to DynamoDB, so `float`, `datetime`, `date` and `time` fields can be written without `Decimal` or `pynamo.types.Datetime`. Floats are stored as `Decimal`s of their shortest text, and datetimes, dates and times as `isoformat()` text. Column key values, filter values and comparator operands are converted the same way, so lookups match what was stored.
+
 - Secondary indexes are sparse: when an attribute a local or global secondary index is built from is `None`, its keys aren't written, so the item is left out of the index instead of being stored under a key like `BUILDING#None`. This allows indexes on optional attributes, such as foreign keys. Setting the attribute to `None` with `put` or `update` removes the index's keys.
 
 ### Changed

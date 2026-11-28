@@ -3,13 +3,11 @@
 Every type here is safe to write to DynamoDB as it's dumped, so a model built from them
 can be `put` without converting its attributes:
 
-- `Datetime` and `DatetimeNow` are stored as UTC ISO 8601 strings, as boto3 can't
-  serialise `datetime` objects.
+- `Datetime` and `DatetimeNow` are stored as UTC ISO 8601 strings. Plain datetimes are
+  stored as ISO text too, but keep their offset, so they don't sort in time order.
 - `UUID4` and `Id` are identifiers stored as text, safe to use in key templates.
 - `Email` and `Telephone` are strings checked for their basic shape.
 - `UKAddress` is a UK postal address, stored as a map.
-
-Non-integer numbers elsewhere should use `Decimal`, as boto3 rejects `float`.
 """
 
 import datetime

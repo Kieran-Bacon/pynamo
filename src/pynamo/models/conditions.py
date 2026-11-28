@@ -11,11 +11,12 @@ narrow a key; `NotEqual`, `In`, `Contains`, `Exists` and `NotExists` are filter-
 
 import dataclasses
 from collections.abc import Mapping
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Self
 
 from boto3.dynamodb.conditions import Attr, ConditionBase, Key
 
 from .indexes import KeyPair
+from .values import to_dynamo
 
 # Highest code point: `text + _MAX_CHAR` sorts after every key starting with `text`
 _MAX_CHAR = "\U0010ffff"
@@ -41,6 +42,8 @@ def _before(text: str) -> str:
     return text[:-1] + chr(code) + _MAX_CHAR
 
 
+# A dataclass, as subclasses are, so `stored` can copy their operands
+@dataclasses.dataclass(frozen=True)
 class Comparator:
     """A condition on a single attribute, used when querying a `DynamoModel`.
 
@@ -74,6 +77,19 @@ class Comparator:
         attribute = next(name for name, value in values.items() if value is self)
         before = {name: value for name, value in values.items() if value is not self}
         return key.format(before, partial=True), attribute == key.attributes[-1]
+
+    def stored(self) -> Self:
+        """Get a copy with its operands converted as they're stored, for filtering.
+
+        Filters compare against the stored attribute, so floats and datetimes must be
+        converted as the item was (see `.values`). Key conditions on templates use the
+        original operands, so format specs such as `{created:%Y-%m-%d}` still apply.
+        """
+        operands = {
+            field.name: to_dynamo(getattr(self, field.name))
+            for field in dataclasses.fields(self)
+        }
+        return dataclasses.replace(self, **operands)
 
     def filter(self, attr: Attr) -> ConditionBase:
         """Get the condition on the raw attribute, for a filter expression."""

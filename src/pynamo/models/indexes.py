@@ -12,6 +12,8 @@ from typing import Any, ClassVar
 
 import pydantic
 
+from .values import to_dynamo
+
 
 class _KeyFormatter(string.Formatter):
     """A `str.format` formatter that writes datetimes in ISO 8601 by default.
@@ -171,7 +173,8 @@ class KeyPair:
         """Get the key's value: the template filled from `values`, or the column's value.
 
         A datetime filling a template field without a format spec is written with
-        `isoformat()`, e.g. `2026-01-02T03:04:05+00:00`.
+        `isoformat()`, e.g. `2026-01-02T03:04:05+00:00`. A column's value is converted
+        as it's stored (see `.values`), so a float or datetime matches the stored item.
 
         Raises:
             KeyError: If a value the key needs isn't in `values`
@@ -190,7 +193,9 @@ class KeyPair:
                     raise ValueError("Not all required attributes were provided")
             # The key formatter writes datetimes without a format spec in ISO 8601
             return _formatter.vformat(_unparse_format_string(parts), (), values)
-        return values[self.name]
+
+        # A column key is the field's stored value, so convert it as the dump is
+        return to_dynamo(values[self.name])
 
 
 class _IndexKeys:

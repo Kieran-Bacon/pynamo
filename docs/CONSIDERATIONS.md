@@ -74,6 +74,16 @@ A key with no template, such as `PrimaryIndex(KeyPair("player_id"), KeyPair("poi
 
 A datetime filling a template field without a format spec, such as `{created}`, is written with `isoformat()`, e.g. `2026-01-02T03:04:05+00:00`, rather than `str()`'s space-separated form. A format spec (`{created:%Y-%m-%d}`) or conversion (`{created!s}`) opts out and uses standard `str.format` behaviour. Only `datetime.datetime` is affected: `str()` of a `date` is already ISO 8601. Timezone-aware and naive datetimes produce different text (`+00:00` or nothing), so mixing them in one key breaks its sort order and lookups. Column keys aren't templates, so a datetime column key is stored by the normal field dump.
 
+### Floats and datetimes are converted when sent to DynamoDB
+
+boto3 only accepts `int` and `Decimal` numbers and has no date or time type, so every value a model sends is converted first: written items (`put`, `update`), column key values (`get`, `remove`, `update`, `query`) and filter values and comparator operands (`query`, `scan`). Some consequences:
+
+- A `float` is stored as the `Decimal` of its shortest text (`repr`), so `0.1` is stored as `0.1`. It's read back as a `float` by the field's validation. NaN and infinity are still rejected by boto3.
+- `datetime`, `date` and `time` values are stored as `isoformat()` text, and DynamoDB compares them as text. Naive and aware datetimes, or datetimes with different offsets, don't sort or match as their moments in time would. Use `pynamo.types.Datetime` to store every value in UTC.
+- Only what's sent is converted. `model_dump` still returns floats and datetimes.
+- Key templates format the original value, so format specs such as `{created:%Y-%m-%d}` still apply. A comparator on a template key is formatted into the key text the same way.
+- `Increment` still only takes an `int` or `Decimal`.
+
 ### Sort key ranges compare key text, not attribute values
 
 A comparator on a sort key attribute becomes a range on the key text, e.g. `Between("2024-01", "2024-03")` on `date` in `ORDER#{date}#{order_id}` becomes `BETWEEN 'ORDER#2024-01#' AND 'ORDER#2024-03#\U0010ffff'`. Bounds include both ends, as DynamoDB's `BETWEEN` does. When the attribute isn't the last in the key, the range reaches every key that continues past a matching value, by appending the highest code point. One-sided ranges (`GreaterThan`, `LessThan`, ...) are capped by the key text before the attribute, here `ORDER#`, so they don't read other item types in the partition. Some consequences:
@@ -234,7 +244,7 @@ Handlers are plain functions called one record at a time, in batch order. `async
 
 ### `Datetime` stores every value in UTC
 
-`Datetime` converts a value to UTC when it's validated, so the offset it was given with is lost: `12:00+02:00` is read back as `10:00+00:00`. This keeps key text in time order, as every stored value has the same `+00:00` suffix. A naive datetime is rejected rather than assumed to be UTC, as its moment in time is unknown. A plain `datetime` field isn't converted and still can't be written by boto3.
+`Datetime` converts a value to UTC when it's validated, so the offset it was given with is lost: `12:00+02:00` is read back as `10:00+00:00`. This keeps key text in time order, as every stored value has the same `+00:00` suffix. A naive datetime is rejected rather than assumed to be UTC, as its moment in time is unknown. A plain `datetime` field is also stored as ISO 8601 text, but keeps the offset it was given, or none if it's naive.
 
 ### Types with defaults are plain aliases
 

@@ -310,9 +310,11 @@ secondary index, so the same filtering applies when you scan an index.
 
 ### `put` writes attributes as pydantic dumps them
 
-`put` sends `model_dump(by_alias=True)` to boto3 unchanged. Attribute types that boto3
-can't serialise, such as `float` (use `Decimal`) or `datetime` (use
-[`pynamo.types.Datetime`](types.md#datetime)), make the write fail.
+`put` sends `model_dump(by_alias=True)` to boto3, with floats converted to `Decimal` and
+datetimes, dates and times to `isoformat()` text, as boto3 can't serialise them. Keys,
+filter values and comparator operands are converted the same way, so they match what was
+stored. Other types boto3 can't serialise make the write fail. Use
+[`pynamo.types.Datetime`](types.md#datetime) to store every datetime in UTC.
 Key templates format values with `str.format`, so a `None` attribute becomes the text
 `"None"` in its key rather than leaving that index's key out.
 

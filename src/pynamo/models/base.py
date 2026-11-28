@@ -22,6 +22,7 @@ from mypy_boto3_dynamodb.service_resource import Table
 from .conditions import BeginsWith, Comparator, Equal
 from .meta import DynamoMeta
 from .updates import _Fields, _UpdateExpression
+from .values import to_dynamo
 
 
 class InvalidItem(pydantic.BaseModel):
@@ -228,11 +229,12 @@ class DynamoModel(pydantic.BaseModel):
             # Fields may be stored under an alias; other attributes under their own name
             attr = Attr(cls._fields.attributes.get(name, name))
 
-            # Comparators build their own condition; plain values match by equality
+            # Comparators build their own condition; plain values match by equality.
+            # Either compares against the value as it's stored
             if isinstance(value, Comparator):
-                filters.append(value.filter(attr))
+                filters.append(value.stored().filter(attr))
             else:
-                filters.append(attr.eq(value))
+                filters.append(attr.eq(to_dynamo(value)))
 
         return functools.reduce(operator.and_, filters) if filters else None
 
@@ -240,9 +242,10 @@ class DynamoModel(pydantic.BaseModel):
         """Get the item as stored: the model's attributes plus every generated key.
 
         Column keys are model fields, so are already among the attributes. A secondary
-        index built from a None attribute is sparse, so adds no keys.
+        index built from a None attribute is sparse, so adds no keys. Floats and
+        datetimes are converted to the types boto3 sends (see `.values`).
         """
-        item = self.model_dump(by_alias=True)
+        item = to_dynamo(self.model_dump(by_alias=True))
         for index in self._meta.indexes:
             # Templates may reference properties as well as fields, so read attributes
             values = {name: getattr(self, name) for name in index.attributes}

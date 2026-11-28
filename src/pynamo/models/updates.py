@@ -21,6 +21,8 @@ from typing import Any
 
 import pydantic
 
+from .values import to_dynamo
+
 
 class UpdateAction:
     """An update DynamoDB computes from the attribute's stored value."""
@@ -226,7 +228,7 @@ class _Fields:
         """Validate a value for one of the fields.
 
         Returns:
-            The validated value, and the value as it is stored
+            The validated value, and the value as it is stored, converted for boto3
 
         Raises:
             pydantic.ValidationError: If the field's type or field validators reject it
@@ -239,7 +241,7 @@ class _Fields:
         )
         # Dump just this field, as `put` would store it
         (stored,) = instance.model_dump(include={name}, by_alias=True).values()
-        return getattr(instance, name), stored
+        return getattr(instance, name), to_dynamo(stored)
 
     def collect(
         self,
