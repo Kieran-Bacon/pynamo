@@ -311,7 +311,8 @@ secondary index, so the same filtering applies when you scan an index.
 ### `put` writes attributes as pydantic dumps them
 
 `put` sends `model_dump(by_alias=True)` to boto3 unchanged. Attribute types that boto3
-can't serialise, such as `float` (use `Decimal`) or `datetime`, make the write fail.
+can't serialise, such as `float` (use `Decimal`) or `datetime` (use
+[`pynamo.types.Datetime`](types.md#datetime)), make the write fail.
 Key templates format values with `str.format`, so a `None` attribute becomes the text
 `"None"` in its key rather than leaving that index's key out.
 

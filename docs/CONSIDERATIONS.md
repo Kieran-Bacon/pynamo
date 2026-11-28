@@ -229,3 +229,25 @@ The timeout is scheduled with `signal.alarm`, which replaces any other `SIGALRM`
 ### Handlers are synchronous and their results are ignored
 
 Handlers are plain functions called one record at a time, in batch order. `async def` handlers aren't awaited, and return values are discarded.
+
+## Types (`pynamo.types`)
+
+### `Datetime` stores every value in UTC
+
+`Datetime` converts a value to UTC when it's validated, so the offset it was given with is lost: `12:00+02:00` is read back as `10:00+00:00`. This keeps key text in time order, as every stored value has the same `+00:00` suffix. A naive datetime is rejected rather than assumed to be UTC, as its moment in time is unknown. A plain `datetime` field isn't converted and still can't be written by boto3.
+
+### Types with defaults are plain aliases
+
+`DatetimeNow` and `UUID4` are plain `Annotated` aliases rather than `type` statements, because pydantic ignores a `Field` default inside a `type` alias. The other types are `type` aliases. Either kind is used the same way as an annotation.
+
+### `UUID4` is text, not `uuid.UUID`
+
+`UUID4` holds a `str`, as DynamoDB and key templates need text. It's checked to be a version 4 UUID and rewritten in lowercase hyphenated form, so `0C3E...` and `0c3e...` give the same key. Defaults aren't validated by pydantic, which is safe here as they're always generated as version 4.
+
+### `Id` rejects `#`
+
+`#` separates the parts of a key in pynamo's templates, so an `Id` containing one could make two keys look alike, e.g. `ORDER#a#b`. `Id` also rejects whitespace and the empty string. Use `str` for identifiers that need either.
+
+### `Email`, `Telephone` and `UKAddress` only check their shape
+
+`Email` and `Telephone` are matched against simple patterns to avoid extra dependencies, so they accept addresses and numbers that don't exist. `UKAddress` is UK-only and doesn't check its postcode against the postcode format.

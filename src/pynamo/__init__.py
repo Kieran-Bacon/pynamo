@@ -7,6 +7,9 @@ A model is defined once and used at every stage of a change's life:
 - `pynamo.streams` reacts to their changes, delivered through Kinesis, with a
   `DynamoStreamHandler`.
 
+`pynamo.types` holds common field types, such as `Datetime` and `UUID4`, shared by all
+three.
+
 Each subpackage is imported on its own; `pynamo.api` needs the `graphql` extra.
 """
 

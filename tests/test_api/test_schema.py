@@ -13,6 +13,7 @@ from pynamo.api import AppSyncEvent, SchemaError
 from pynamo.api.resolvers import Resolver
 from pynamo.api.schema import build_schema, print_sdl
 from pynamo.models import DynamoModel, Page, single_table_indexes
+from pynamo.types import UUID4, Datetime, Email, UKAddress
 
 
 class Post(DynamoModel):
@@ -149,6 +150,24 @@ def test_scalars_enums_and_recursive_models():
     assert "colour: Colour\n" in sdl
     assert "reading(colour: Colour!): Reading!" in sdl
     assert "children: [Node!]!" in sdl
+
+
+def test_shared_types_map_to_their_underlying_scalars():
+    class Contact(pydantic.BaseModel):
+        contact_id: UUID4
+        seen: Datetime
+        email: Email
+        address: UKAddress | None = None
+
+    def contact() -> Contact:
+        raise NotImplementedError
+
+    sdl = _sdl(Resolver(contact, "Query", "contact"))
+
+    assert "contactId: String!" in sdl
+    assert "seen: AWSDateTime!" in sdl
+    assert "email: String!" in sdl
+    assert "address: UKAddress\n" in sdl
 
 
 def test_model_arguments_become_input_types():
