@@ -5,6 +5,7 @@ annotations map to GraphQL types as follows:
 
 - `str`, `int`, `float` and `bool` map to the built-in scalars, and `Decimal` to
   `Float`.
+- `pynamo.types.Id` and `pynamo.types.UUID4` map to `ID`.
 - `datetime`, `date` and `time` map to `AWSDateTime`, `AWSDate` and `AWSTime`, and
   `dict` to `AWSJSON`.
 - `list`, `set` and `frozenset` map to lists.
@@ -38,6 +39,7 @@ from graphql import (
     GraphQLEnumValue,
     GraphQLField,
     GraphQLFloat,
+    GraphQLID,
     GraphQLInputField,
     GraphQLInputObjectType,
     GraphQLInt,
@@ -52,6 +54,7 @@ from graphql import (
 )
 
 from ..models import Page
+from ..types import UUID4, Id
 from .errors import SchemaError
 from .resolvers import Operation, Resolver
 
@@ -86,6 +89,9 @@ type _NamedType = (
 )
 """A named GraphQL type this module creates or uses."""
 
+# The metadata marking an `Annotated` alias as UUID4; pydantic may move it off the type
+_UUID4_METADATA = typing.get_args(UUID4)[1:]
+
 # The only `Page` fields published; `errors` holds raw items and validation errors
 _PAGE_FIELDS = ("items", "token")
 
@@ -109,21 +115,40 @@ def _description(doc: str | None) -> str | None:
     return inspect.cleandoc(doc)
 
 
-def unwrap_annotation(annotation: Any) -> tuple[Any, bool]:
-    """Strip `Annotated`, type aliases and `None` from an annotation.
+class Unwrapped(NamedTuple):
+    """An annotation with its `Annotated` metadata, type aliases and `None` removed.
 
-    Returns:
-        The underlying annotation, and whether the annotation accepts None
+    Attributes:
+        annotation: The underlying annotation
+        nullable: Whether the annotation accepts None
+        identifier: Whether the annotation is one of the package's identifier types
+    """
+
+    annotation: Any
+    nullable: bool
+    identifier: bool
+
+
+def _is_uuid4_metadata(metadata: tuple[Any, ...]) -> bool:
+    """Check whether `Annotated` metadata came from the `UUID4` alias."""
+    return any(item is marker for item in metadata for marker in _UUID4_METADATA)
+
+
+def unwrap_annotation(annotation: Any) -> Unwrapped:
+    """Strip `Annotated`, type aliases and `None` from an annotation.
 
     Raises:
         SchemaError: If the annotation is a union of more than one type besides None
     """
     nullable = False
+    identifier = False
     while True:
         if typing.get_origin(annotation) is Annotated:
             # Metadata such as pydantic constraints doesn't affect the GraphQL type
+            identifier = identifier or _is_uuid4_metadata(annotation.__metadata__)
             annotation = typing.get_args(annotation)[0]
         elif isinstance(annotation, TypeAliasType):
+            identifier = identifier or annotation is Id
             annotation = annotation.__value__
         elif typing.get_origin(annotation) is UnionType:
             members = typing.get_args(annotation)
@@ -133,7 +158,7 @@ def unwrap_annotation(annotation: Any) -> tuple[Any, bool]:
             nullable = nullable or len(types) < len(members)
             annotation = types[0]
         else:
-            return annotation, nullable
+            return Unwrapped(annotation, nullable, identifier)
 
 
 def _type_name(cls: type) -> str:
@@ -205,8 +230,9 @@ def model_fields(
                 f"{model.__name__} has an annotation that can't be resolved: {error}"
             ) from error
 
+    # Pydantic moves `Annotated` metadata onto the field, so it's restored to the type
     fields = {
-        name: ModelField(info.annotation, info.description)
+        name: ModelField(info.rebuild_annotation(), info.description)
         for name, info in model.model_fields.items()
     }
     if not input:
@@ -357,7 +383,7 @@ class _TypeMapper:
         Raises:
             SchemaError: If the annotation, or a type within it, isn't supported
         """
-        annotation, nullable = unwrap_annotation(annotation)
+        annotation, nullable, identifier = unwrap_annotation(annotation)
         origin = typing.get_origin(annotation)
 
         # Collections become lists, typed dicts JSON, and other generics are unsupported
@@ -370,6 +396,9 @@ class _TypeMapper:
             mapped = _AWS_JSON
         elif origin is not None:
             raise SchemaError(f"unsupported type: {annotation}")
+        elif identifier:
+            # The package's identifier types are text, published as the ID scalar
+            mapped = GraphQLID
         else:
             mapped = self._named_type(annotation, input)
 

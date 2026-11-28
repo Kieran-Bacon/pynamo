@@ -33,11 +33,11 @@ A `Datetime` that defaults to the time the model is constructed, for fields such
 
 ## `UUID4`
 
-A version 4 UUID, stored as text and defaulting to a new random UUID. A value given to it must be a version 4 UUID, and is rewritten in lowercase hyphenated form, so one ID always builds one key. In GraphQL it's a `String`.
+A version 4 UUID, stored as text and defaulting to a new random UUID. A value given to it must be a version 4 UUID, and is rewritten in lowercase hyphenated form, so one ID always builds one key. In GraphQL it's an `ID`.
 
 ## `Id`
 
-An identifier with no fixed format, for IDs that come from somewhere else, such as another system's reference or a slug. It must be non-empty and can't contain whitespace or `#`, the separator used in key templates. It has no default.
+An identifier with no fixed format, for IDs that come from somewhere else, such as another system's reference or a slug. It must be non-empty and can't contain whitespace or `#`, the separator used in key templates. It has no default. In GraphQL it's an `ID`.
 
 ## `Email` and `Telephone`
 

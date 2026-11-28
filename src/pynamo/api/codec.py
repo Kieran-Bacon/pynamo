@@ -72,7 +72,7 @@ def _decode(value: Any, annotation: Any, converter: NameConverter) -> Any:
     """
     if value is None:
         return None
-    annotation, _ = unwrap_annotation(annotation)
+    annotation = unwrap_annotation(annotation).annotation
     origin = typing.get_origin(annotation)
 
     # Lists are decoded item by item
@@ -128,7 +128,7 @@ def _argument_specs(
     names = graphql_names(arguments, converter, f"Resolver {resolver.name!r}")
     specs = {}
     for python_name, argument in arguments.items():
-        _, nullable = unwrap_annotation(argument.annotation)
+        nullable = unwrap_annotation(argument.annotation).nullable
         specs[names[python_name]] = _ArgumentSpec(
             python_name=python_name,
             argument=argument,
@@ -231,7 +231,7 @@ def _encode(
     """
     if value is None:
         return None
-    annotation, _ = unwrap_annotation(annotation)
+    annotation = unwrap_annotation(annotation).annotation
     origin = typing.get_origin(annotation)
 
     # Lists are encoded item by item, with the same selection

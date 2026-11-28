@@ -16,6 +16,8 @@ All notable changes to this project are documented in this file.
 
 ### Changed
 
+- Fields and arguments typed `pynamo.types.Id` or `pynamo.types.UUID4` are published as the GraphQL `ID` scalar instead of `String`, including when nullable or inside lists.
+
 - `update` rewrites every key of a secondary index built from a changed attribute, not only the key the attribute is in, so it needs values for all of the index's attributes unless one is `None`.
 
 - Datetimes in key templates are written with `isoformat()` when the template field has no format spec, so `{created}` becomes `2026-01-02T03:04:05+00:00` rather than `2026-01-02 03:04:05+00:00`. Keys stored with the old format won't match; add a format spec or `!s` conversion to keep it.

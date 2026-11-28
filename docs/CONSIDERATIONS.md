@@ -118,9 +118,9 @@ Unions of more than one type besides `None`, `Literal`, `tuple`, and generics ot
 aren't generated. `Decimal` is published as `Float`, so clients see a double, which can
 lose precision.
 
-### Identifiers are published as `String`
+### Only `Id` and `UUID4` are published as `ID`
 
-The `ID` scalar is never generated, so identifiers appear as `String` in the schema. AppSync handles the two the same way. A marker type for `ID` would have to be imported into model definitions, which would tie models to the API package and its `graphql` dependency.
+Fields and arguments typed with `pynamo.types.Id` or `pynamo.types.UUID4` appear as the `ID` scalar in the schema. Any other identifier, such as a plain `str`, stays a `String`. They're recognised by the alias itself, so an alias of your own built on `str` is a `String` even if it holds IDs. `UUID4` is recognised by its validator, which pydantic moves off a field's type, so the schema puts a field's metadata back on its type before mapping it. AppSync handles `ID` and `String` values the same way; the difference only shows in the schema clients see.
 
 ### Model properties are fields only when annotated
 
