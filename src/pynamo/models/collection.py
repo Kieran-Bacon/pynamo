@@ -7,6 +7,7 @@ the literal text the models' primary keys start with (e.g. `PROFILE` and `POST#`
 """
 
 import functools
+import logging
 import operator
 from collections.abc import Generator, Mapping, Sequence
 from typing import Any, cast
@@ -17,6 +18,8 @@ from mypy_boto3_dynamodb.service_resource import Table
 
 from .base import DynamoModel, InvalidItem
 from .conditions import Comparator
+
+log = logging.getLogger(__name__)
 
 
 class CollectionPage[T: DynamoModel]:
@@ -242,7 +245,17 @@ class DynamoCollection[T: DynamoModel]:
                 model.checkpoint()
                 items.append(model)
 
+            # Invalid items are returned rather than raised, so note them for debugging
             token = response.get("LastEvaluatedKey")
+            log.debug(
+                "Collection page from %s: %s items, %s invalid, more to read: %s",
+                table.name,
+                len(items),
+                len(errors),
+                token is not None,
+            )
+            for invalid in errors:
+                log.debug("Invalid collection item %s: %s", invalid.item, invalid.error)
             yield CollectionPage(self.models, items, errors, token)
 
             # Stop when DynamoDB has no more results, otherwise continue after this page
@@ -297,4 +310,10 @@ class DynamoCollection[T: DynamoModel]:
         if item_filter is not None:
             request["FilterExpression"] = item_filter
 
+        log.info(
+            "Querying collection of %s on %s of %s",
+            ", ".join(model.__name__ for model in self.models),
+            index_name or "the primary index",
+            table.name,
+        )
         yield from self._pages(table, request)

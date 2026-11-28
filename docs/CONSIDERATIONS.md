@@ -105,6 +105,10 @@ Each model builds its own partition key from the query's values, and the keys mu
 
 The item filter checks every model's partition and sort key prefixes, even though the key condition already fixes the partition key. The partition key prefix check is redundant, but it keeps the filter the same as the one each model's `scan` uses.
 
+### Logs include primary keys and, at `DEBUG`, item contents
+
+`INFO` records name the primary key of the item read or written, e.g. `Getting Order {'PK': 'CUSTOMER#c1', ...} from orders`, and `update` lists the names (not values) of the changed attributes. `DEBUG` records include whole invalid items and their validation errors, and stream `DEBUG` records include the validation error for each model that rejected a change, which quote the values. If keys or items hold sensitive data, keep the `pynamo` loggers above the level that would expose them.
+
 ## GraphQL API (`pynamo.api`)
 
 ### Only some Python types map to GraphQL

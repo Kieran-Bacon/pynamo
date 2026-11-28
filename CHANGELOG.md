@@ -12,6 +12,8 @@ All notable changes to this project are documented in this file.
 
 - Secondary indexes are sparse: when an attribute a local or global secondary index is built from is `None`, its keys aren't written, so the item is left out of the index instead of being stored under a key like `BUILDING#None`. This allows indexes on optional attributes, such as foreign keys. Setting the attribute to `None` with `put` or `update` removes the index's keys.
 
+- Logging through the standard `logging` module, under per-module loggers such as `pynamo.models.base`, so `logging.getLogger("pynamo")` configures them all. `INFO` records each DynamoDB operation (`get`, `put`, `update`, `delete`, `remove`, `query`, `scan` and collection queries) and each AppSync field a `Router` resolves. `DEBUG` adds the detail: each page read and its invalid items, `put`s skipped because nothing changed, how a query splits values between the key condition and filters, models a stream change was rejected by, and resolver and handler registrations.
+
 ### Changed
 
 - `update` rewrites every key of a secondary index built from a changed attribute, not only the key the attribute is in, so it needs values for all of the index's attributes unless one is `None`.

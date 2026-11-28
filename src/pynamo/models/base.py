@@ -10,6 +10,7 @@ Subclasses declare their storage settings in a nested `Meta` class (see `.meta`)
 import datetime
 import decimal
 import functools
+import logging
 import operator
 from collections.abc import Callable, Generator, Mapping
 from typing import Any, ClassVar, Self
@@ -23,6 +24,8 @@ from .conditions import BeginsWith, Comparator, Equal
 from .meta import DynamoMeta
 from .updates import _Fields, _UpdateExpression
 from .values import to_dynamo
+
+log = logging.getLogger(__name__)
 
 
 class InvalidItem(pydantic.BaseModel):
@@ -213,7 +216,20 @@ class DynamoModel(pydantic.BaseModel):
                 model.checkpoint()
                 items.append(model)
 
+            # Invalid items are returned rather than raised, so note them for debugging
             token = response.get("LastEvaluatedKey")
+            log.debug(
+                "%s page from %s: %s items, %s invalid, more to read: %s",
+                cls.__name__,
+                table.name,
+                len(items),
+                len(errors),
+                token is not None,
+            )
+            for invalid in errors:
+                log.debug(
+                    "Invalid %s item %s: %s", cls.__name__, invalid.item, invalid.error
+                )
             yield Page(items=items, errors=errors, token=token)
 
             # Stop when DynamoDB has no more results, otherwise continue after this page
@@ -305,6 +321,7 @@ class DynamoModel(pydantic.BaseModel):
 
         # No key means no attribute values, so a key needing any still raises
         item_key = cls._meta.primary_index.format(key or {})
+        log.info("Getting %s %s from %s", cls.__name__, item_key, table.name)
 
         try:
             response = table.get_item(Key=item_key)
@@ -357,8 +374,22 @@ class DynamoModel(pydantic.BaseModel):
                 # Update only what changed since the checkpoint
                 arguments = self._update_arguments(item)
                 if arguments is not None:
+                    log.info(
+                        "Updating changed attributes of %s %s in %s",
+                        type(self).__name__,
+                        arguments["Key"],
+                        table.name,
+                    )
                     table.update_item(**arguments)
+                else:
+                    log.debug(
+                        "%s unchanged since its checkpoint, so nothing is sent",
+                        type(self).__name__,
+                    )
             else:
+                log.info(
+                    "Putting whole %s item into %s", type(self).__name__, table.name
+                )
                 table.put_item(Item=item)
         except botocore.exceptions.ClientError as exc:
             raise ValueError(
@@ -397,6 +428,7 @@ class DynamoModel(pydantic.BaseModel):
             key = self._meta.primary_index.stored_key(self._checkpoint)
         else:
             key = self._meta.primary_index.stored_key(self._item())
+        log.info("Deleting %s %s from %s", type(self).__name__, key, table.name)
 
         try:
             table.delete_item(Key=key)
@@ -489,6 +521,13 @@ class DynamoModel(pydantic.BaseModel):
                 for generated_key in index.generated_keys:
                     expression.remove((generated_key.name,))
 
+        log.info(
+            "Updating %s %s in %s: %s",
+            cls.__name__,
+            item_key,
+            table.name,
+            ", ".join(changes),
+        )
         try:
             response = table.update_item(
                 Key=item_key,
@@ -536,6 +575,7 @@ class DynamoModel(pydantic.BaseModel):
 
         # No key means no attribute values, so a key needing any still raises
         item_key = cls._meta.primary_index.format(key or {})
+        log.info("Removing %s %s from %s", cls.__name__, item_key, table.name)
 
         try:
             table.delete_item(Key=item_key)
@@ -644,6 +684,19 @@ class DynamoModel(pydantic.BaseModel):
         if filter_values:
             request["FilterExpression"] = cls._filter_expression(filter_values)
 
+        log.info(
+            "Querying %s on %s of %s",
+            cls.__name__,
+            index_name or "the primary index",
+            table.name,
+        )
+        # The split decides how much DynamoDB reads before filtering
+        log.debug(
+            "%s key condition on %s; filters on %s",
+            cls.__name__,
+            ", ".join([*partition_values, *sort_values]),
+            ", ".join(filter_values) or "nothing",
+        )
         yield from cls._paginate_operation(table, table.query, request)
 
     @classmethod
@@ -703,6 +756,12 @@ class DynamoModel(pydantic.BaseModel):
         if filters:
             request["FilterExpression"] = functools.reduce(operator.and_, filters)
 
+        log.info(
+            "Scanning %s on %s of %s",
+            cls.__name__,
+            index_name or "the primary index",
+            table.name,
+        )
         yield from cls._paginate_operation(table, table.scan, request)
 
     def attach(self, table: Table | None) -> Self:

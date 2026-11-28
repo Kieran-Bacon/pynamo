@@ -17,6 +17,7 @@ to deploy the AppSync API with.
 """
 
 import inspect
+import logging
 from types import FunctionType
 from typing import Any, Protocol
 
@@ -28,6 +29,8 @@ from .errors import ResolverNotFoundError, SchemaError
 from .events import AppSyncEvent
 from .resolvers import Operation, Resolver
 from .schema import NameConverter, build_schema, print_sdl
+
+log = logging.getLogger(__name__)
 
 
 class _Decorator(Protocol):
@@ -74,6 +77,7 @@ class Router:
             )
         self._resolvers[key] = resolver
         self._schema = None
+        log.debug("Registered resolver %s.%s", resolver.operation, resolver.name)
 
     def _register(
         self,
@@ -162,6 +166,7 @@ class Router:
             SchemaError: If a resolver can't be represented in the schema
         """
         if self._schema is None:
+            log.debug("Building the schema from %s resolvers", len(self._resolvers))
             self._schema = build_schema(self._resolvers.values(), self.name_converter)
         return self._schema
 
@@ -189,6 +194,7 @@ class Router:
             ArgumentError: If the event's arguments don't match the resolver
         """
         info = event["info"]
+        log.info("Resolving %s.%s", info["parentTypeName"], info["fieldName"])
         resolver = self._resolvers.get((info["parentTypeName"], info["fieldName"]))
         if resolver is None:
             raise ResolverNotFoundError(

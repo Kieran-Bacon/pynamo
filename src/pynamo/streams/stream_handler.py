@@ -131,7 +131,9 @@ class DynamoStreamHandler:
         for model in self._handlers[event]:
             try:
                 return model, model.model_validate(data)
-            except ValidationError:
+            except ValidationError as error:
+                # Explains why a change went to a later model, or to none
+                log.debug("%s rejected the %s change: %s", model.__name__, event, error)
                 continue
 
         raise HandlerNotFoundError(
@@ -175,8 +177,16 @@ class DynamoStreamHandler:
 
         def register(func: Handler[M]) -> Handler[M]:
             """Register `func` for each requested event."""
-            for event in events:
+            # Read the events once, as they may be a one-pass iterable
+            registered = tuple(events)
+            for event in registered:
                 self._handlers[event][model] = func
+            log.debug(
+                "Registered %s for %s changes to %s",
+                _handler_name(func),
+                ", ".join(registered),
+                model.__name__,
+            )
             return func
 
         return register
