@@ -36,7 +36,6 @@ class DynamoMeta:
         table: The table used when a method isn't given one, if any
         primary_index: The primary index, taken from `indexes`
         secondary_indexes: The local and global indexes in `indexes`, by name
-        generated_keys: The template keys of every index, written alongside the fields
     """
 
     def _split_indexes(self) -> tuple[PrimaryIndex, dict[str, SecondaryIndex]]:
@@ -64,20 +63,6 @@ class DynamoMeta:
         if len(primaries) == 1:
             return primaries[0], secondaries
         raise ValueError(f"{self._label}.indexes must contain exactly one PrimaryIndex")
-
-    def _generated_keys(self) -> tuple[KeyPair, ...]:
-        """Get the template keys of every index, which are written alongside the fields.
-
-        Column keys are fields, so the model dump already writes them.
-        """
-        keys: list[KeyPair] = []
-        for index in self.indexes:
-            # A local index only defines a sort key; its partition key is the primary's
-            if isinstance(index, LocalIndex):
-                keys.append(index.sort)
-            else:
-                keys.extend((index.partition, index.sort))
-        return tuple(key for key in keys if not key.is_column)
 
     def __init__(self, meta: type, model: type[pydantic.BaseModel]):
         """Read `meta`'s settings and check them against `model`.
@@ -107,7 +92,6 @@ class DynamoMeta:
         self.indexes: list[PrimaryIndex | SecondaryIndex] = indexes
         self.table: Table | None = getattr(meta, "table", None)
         self.primary_index, self.secondary_indexes = self._split_indexes()
-        self.generated_keys = self._generated_keys()
 
         # Every key template may only reference the model's attributes
         for index in indexes:

@@ -10,6 +10,7 @@ Subclasses declare their storage settings in a nested `Meta` class (see `.meta`)
 import datetime
 import decimal
 import functools
+import logging
 import operator
 from collections.abc import Callable, Generator, Mapping
 from typing import Any, ClassVar, Self
@@ -22,6 +23,9 @@ from mypy_boto3_dynamodb.service_resource import Table
 from .conditions import BeginsWith, Comparator, Equal
 from .meta import DynamoMeta
 from .updates import _Fields, _UpdateExpression
+from .values import to_dynamo
+
+log = logging.getLogger(__name__)
 
 
 class InvalidItem(pydantic.BaseModel):
@@ -212,7 +216,20 @@ class DynamoModel(pydantic.BaseModel):
                 model.checkpoint()
                 items.append(model)
 
+            # Invalid items are returned rather than raised, so note them for debugging
             token = response.get("LastEvaluatedKey")
+            log.debug(
+                "%s page from %s: %s items, %s invalid, more to read: %s",
+                cls.__name__,
+                table.name,
+                len(items),
+                len(errors),
+                token is not None,
+            )
+            for invalid in errors:
+                log.debug(
+                    "Invalid %s item %s: %s", cls.__name__, invalid.item, invalid.error
+                )
             yield Page(items=items, errors=errors, token=token)
 
             # Stop when DynamoDB has no more results, otherwise continue after this page
@@ -228,24 +245,27 @@ class DynamoModel(pydantic.BaseModel):
             # Fields may be stored under an alias; other attributes under their own name
             attr = Attr(cls._fields.attributes.get(name, name))
 
-            # Comparators build their own condition; plain values match by equality
+            # Comparators build their own condition; plain values match by equality.
+            # Either compares against the value as it's stored
             if isinstance(value, Comparator):
-                filters.append(value.filter(attr))
+                filters.append(value.stored().filter(attr))
             else:
-                filters.append(attr.eq(value))
+                filters.append(attr.eq(to_dynamo(value)))
 
         return functools.reduce(operator.and_, filters) if filters else None
 
     def _item(self) -> dict[str, Any]:
         """Get the item as stored: the model's attributes plus every generated key.
 
-        Column keys are model fields, so are already among the attributes.
+        Column keys are model fields, so are already among the attributes. A secondary
+        index built from a None attribute is sparse, so adds no keys. Floats and
+        datetimes are converted to the types boto3 sends (see `.values`).
         """
-        item = self.model_dump(by_alias=True)
-        for key in self._meta.generated_keys:
+        item = to_dynamo(self.model_dump(by_alias=True))
+        for index in self._meta.indexes:
             # Templates may reference properties as well as fields, so read attributes
-            values = {name: getattr(self, name) for name in key.attributes}
-            item[key.name] = key.format(values)
+            values = {name: getattr(self, name) for name in index.attributes}
+            item |= index.generate(values)
         return item
 
     def _update_arguments(self, item: dict[str, Any]) -> dict[str, Any] | None:
@@ -279,13 +299,17 @@ class DynamoModel(pydantic.BaseModel):
         return None
 
     @classmethod
-    def get(cls, key: Mapping[str, Any], *, table: Table | None = None) -> Self:
+    def get(
+        cls, key: Mapping[str, Any] | None = None, *, table: Table | None = None
+    ) -> Self:
         """Get an item by its primary key, attached to `table` and check pointed. E.g.
 
             Post.get({"user_id": "u1", "post_id": "p1"})
+            Settings.get()  # A primary key built from no attributes
 
         Args:
-            key: Values for the attributes the primary key is built from, by name
+            key: Values for the attributes the primary key is built from, by name, or
+                None when the key templates reference no attributes
             table: The table to read from, or None for the default table
 
         Raises:
@@ -294,7 +318,10 @@ class DynamoModel(pydantic.BaseModel):
             KeyError: If no item has the key, or a column key attribute has no value
         """
         table = table or cls.default_table()
-        item_key = cls._meta.primary_index.format(key)
+
+        # No key means no attribute values, so a key needing any still raises
+        item_key = cls._meta.primary_index.format(key or {})
+        log.info("Getting %s %s from %s", cls.__name__, item_key, table.name)
 
         try:
             response = table.get_item(Key=item_key)
@@ -347,8 +374,22 @@ class DynamoModel(pydantic.BaseModel):
                 # Update only what changed since the checkpoint
                 arguments = self._update_arguments(item)
                 if arguments is not None:
+                    log.info(
+                        "Updating changed attributes of %s %s in %s",
+                        type(self).__name__,
+                        arguments["Key"],
+                        table.name,
+                    )
                     table.update_item(**arguments)
+                else:
+                    log.debug(
+                        "%s unchanged since its checkpoint, so nothing is sent",
+                        type(self).__name__,
+                    )
             else:
+                log.info(
+                    "Putting whole %s item into %s", type(self).__name__, table.name
+                )
                 table.put_item(Item=item)
         except botocore.exceptions.ClientError as exc:
             raise ValueError(
@@ -387,6 +428,7 @@ class DynamoModel(pydantic.BaseModel):
             key = self._meta.primary_index.stored_key(self._checkpoint)
         else:
             key = self._meta.primary_index.stored_key(self._item())
+        log.info("Deleting %s %s from %s", type(self).__name__, key, table.name)
 
         try:
             table.delete_item(Key=key)
@@ -403,8 +445,8 @@ class DynamoModel(pydantic.BaseModel):
     @classmethod
     def update(
         cls,
-        key: Mapping[str, Any],
-        changes: Mapping[str, Any],
+        key: Mapping[str, Any] | None = None,
+        changes: Mapping[str, Any] | None = None,
         *,
         table: Table | None = None,
     ) -> Self:
@@ -414,15 +456,19 @@ class DynamoModel(pydantic.BaseModel):
         model validators) before anything is sent. A mapping for a field that holds a
         model updates only the keys it names; any other value, including a model
         instance, replaces the attribute. `UpdateAction`s such as `Increment` are
-        applied by DynamoDB. Secondary index keys built from changed attributes are
-        regenerated. E.g.
+        applied by DynamoDB. Every key of a secondary index built from a changed
+        attribute is regenerated, or removed when a value is None, as the index is
+        sparse. E.g.
 
             Post.update({"user_id": "u1", "post_id": "p1"}, {"likes": Increment(1)})
             User.update({"user_id": "u1"}, {"identity": {"username": "new"}})
+            Settings.update(changes={"theme": "dark"})  # A key built from no attributes
 
         Args:
-            key: Values for the attributes the primary key is built from, by name
-            changes: The new values of the other attributes, by name
+            key: Values for the attributes the primary key is built from, by name, or
+                None when the key templates reference no attributes
+            changes: The new values of the other attributes, by name; required, but
+                defaults to None so `key` can be left out
             table: The table to update, or None for the default table
 
         Returns:
@@ -438,6 +484,9 @@ class DynamoModel(pydantic.BaseModel):
         """
         table = table or cls.default_table()
         primary = cls._meta.primary_index
+
+        # No key means no attribute values, so a key needing any still raises
+        key = key or {}
         item_key = primary.format(key)
 
         if not changes:
@@ -456,12 +505,29 @@ class DynamoModel(pydantic.BaseModel):
         validated = cls._fields.collect(changes, (), expression)
         known = {**key, **validated}
 
-        # Rewrite generated keys built from a changed attribute; actions and partial
-        # changes have no value, so the key raises if it needs one
-        for generated in cls._meta.generated_keys:
-            if changes.keys() & generated.attributes:
-                expression.set((generated.name,), generated.format(known))
+        # Rewrite every key of an index built from a changed attribute, as a sparse
+        # index may be missing its other keys; actions and partial changes have no
+        # value, so the index raises if it needs one
+        for index in cls._meta.indexes:
+            if not changes.keys() & index.attributes:
+                continue
 
+            # No keys means a None attribute leaves the item out of the index
+            generated = index.generate(known)
+            if generated:
+                for name, value in generated.items():
+                    expression.set((name,), value)
+            else:
+                for generated_key in index.generated_keys:
+                    expression.remove((generated_key.name,))
+
+        log.info(
+            "Updating %s %s in %s: %s",
+            cls.__name__,
+            item_key,
+            table.name,
+            ", ".join(changes),
+        )
         try:
             response = table.update_item(
                 Key=item_key,
@@ -487,13 +553,17 @@ class DynamoModel(pydantic.BaseModel):
         return new_obj
 
     @classmethod
-    def remove(cls, key: Mapping[str, Any], *, table: Table | None = None) -> None:
+    def remove(
+        cls, key: Mapping[str, Any] | None = None, *, table: Table | None = None
+    ) -> None:
         """Delete an item by its primary key, without needing its model. E.g.
 
             Post.remove({"user_id": "u1", "post_id": "p1"})
+            Settings.remove()  # A primary key built from no attributes
 
         Args:
-            key: Values for the attributes the primary key is built from, by name
+            key: Values for the attributes the primary key is built from, by name, or
+                None when the key templates reference no attributes
             table: The table to delete from, or None for the default table
 
         Raises:
@@ -502,7 +572,10 @@ class DynamoModel(pydantic.BaseModel):
             KeyError: If a column key attribute has no value
         """
         table = table or cls.default_table()
-        item_key = cls._meta.primary_index.format(key)
+
+        # No key means no attribute values, so a key needing any still raises
+        item_key = cls._meta.primary_index.format(key or {})
+        log.info("Removing %s %s from %s", cls.__name__, item_key, table.name)
 
         try:
             table.delete_item(Key=item_key)
@@ -611,6 +684,19 @@ class DynamoModel(pydantic.BaseModel):
         if filter_values:
             request["FilterExpression"] = cls._filter_expression(filter_values)
 
+        log.info(
+            "Querying %s on %s of %s",
+            cls.__name__,
+            index_name or "the primary index",
+            table.name,
+        )
+        # The split decides how much DynamoDB reads before filtering
+        log.debug(
+            "%s key condition on %s; filters on %s",
+            cls.__name__,
+            ", ".join([*partition_values, *sort_values]),
+            ", ".join(filter_values) or "nothing",
+        )
         yield from cls._paginate_operation(table, table.query, request)
 
     @classmethod
@@ -670,6 +756,12 @@ class DynamoModel(pydantic.BaseModel):
         if filters:
             request["FilterExpression"] = functools.reduce(operator.and_, filters)
 
+        log.info(
+            "Scanning %s on %s of %s",
+            cls.__name__,
+            index_name or "the primary index",
+            table.name,
+        )
         yield from cls._paginate_operation(table, table.scan, request)
 
     def attach(self, table: Table | None) -> Self:

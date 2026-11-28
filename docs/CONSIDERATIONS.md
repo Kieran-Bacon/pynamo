@@ -40,14 +40,20 @@ raises `ValueError`. Set the whole attribute with a model instance first.
 
 ### `update` can't rewrite index keys from partial or computed values
 
-A secondary index key is rewritten whole, so every attribute in its template needs a
-plain value: either one passed to `update` or a primary key value. An update that
-touches a key attribute raises `ValueError` before anything is sent in these cases:
+When an update changes an attribute a secondary index is built from, every key of that index is rewritten, not only the key the attribute is in. Secondary indexes are sparse, so the item may be missing the index's other keys. Every attribute of the index therefore needs a plain value: either one passed to `update` or a primary key value. The exception is a `None` value, which removes the index's keys without needing the others. An update that touches an index attribute raises `ValueError` before anything is sent in these cases:
 
-- another attribute of that key isn't given;
+- another attribute of that index isn't given;
 - the attribute is given a nested mapping or an `Increment`.
 
 A key built from a property is never rewritten, because `update` can't tell which fields the property reads. Changing those fields leaves the stored key with its old value, without an error. Use `put` for these changes.
+
+### Secondary indexes are always sparse
+
+A local or global secondary index built from an attribute that is `None` writes none of its keys, so the item is left out of the index. There's no option to write the `None` instead. Some consequences:
+
+- Querying a secondary index with `None` for an attribute builds a key like `BUILDING#None`, which only matches items written before indexes were sparse. Those items keep their old keys until they're written again.
+- A column key holding `None` is still dumped as `NULL`, which DynamoDB rejects for a key attribute. Use a template key for an optional attribute.
+- The primary index isn't sparse, so a `None` there is still formatted into the key, e.g. `USER#None`.
 
 ### `Increment` isn't validated against the field
 
@@ -63,6 +69,20 @@ A key with no template, such as `PrimaryIndex(KeyPair("player_id"), KeyPair("poi
 - Values passed to `get`, `remove`, `update` and `query` for the key are used as they are, without being validated as the field. A key that holds a number needs a number: `{"points": "5"}` won't match an item stored with `points=5`.
 - `Equal`, `Between`, `BeginsWith`, `GreaterThan`, `GreaterThanOrEqual`, `LessThan` and `LessThanOrEqual` on a column sort key are applied to the key's value directly, so they compare it as its own type. The other comparators are filters.
 - `scan` and `DynamoCollection` have no key prefix to match on, so a model whose primary keys are both column keys matches every item in its table.
+
+### Datetimes in key templates are written in ISO 8601
+
+A datetime filling a template field without a format spec, such as `{created}`, is written with `isoformat()`, e.g. `2026-01-02T03:04:05+00:00`, rather than `str()`'s space-separated form. A format spec (`{created:%Y-%m-%d}`) or conversion (`{created!s}`) opts out and uses standard `str.format` behaviour. Only `datetime.datetime` is affected: `str()` of a `date` is already ISO 8601. Timezone-aware and naive datetimes produce different text (`+00:00` or nothing), so mixing them in one key breaks its sort order and lookups. Column keys aren't templates, so a datetime column key is stored by the normal field dump.
+
+### Floats and datetimes are converted when sent to DynamoDB
+
+boto3 only accepts `int` and `Decimal` numbers and has no date or time type, so every value a model sends is converted first: written items (`put`, `update`), column key values (`get`, `remove`, `update`, `query`) and filter values and comparator operands (`query`, `scan`). Some consequences:
+
+- A `float` is stored as the `Decimal` of its shortest text (`repr`), so `0.1` is stored as `0.1`. It's read back as a `float` by the field's validation. NaN and infinity are still rejected by boto3.
+- `datetime`, `date` and `time` values are stored as `isoformat()` text, and DynamoDB compares them as text. Naive and aware datetimes, or datetimes with different offsets, don't sort or match as their moments in time would. Use `pynamo.types.Datetime` to store every value in UTC.
+- Only what's sent is converted. `model_dump` still returns floats and datetimes.
+- Key templates format the original value, so format specs such as `{created:%Y-%m-%d}` still apply. A comparator on a template key is formatted into the key text the same way.
+- `Increment` still only takes an `int` or `Decimal`.
 
 ### Sort key ranges compare key text, not attribute values
 
@@ -85,6 +105,10 @@ Each model builds its own partition key from the query's values, and the keys mu
 
 The item filter checks every model's partition and sort key prefixes, even though the key condition already fixes the partition key. The partition key prefix check is redundant, but it keeps the filter the same as the one each model's `scan` uses.
 
+### Logs include primary keys and, at `DEBUG`, item contents
+
+`INFO` records name the primary key of the item read or written, e.g. `Getting Order {'PK': 'CUSTOMER#c1', ...} from orders`, and `update` lists the names (not values) of the changed attributes. `DEBUG` records include whole invalid items and their validation errors, and stream `DEBUG` records include the validation error for each model that rejected a change, which quote the values. If keys or items hold sensitive data, keep the `pynamo` loggers above the level that would expose them.
+
 ## GraphQL API (`pynamo.api`)
 
 ### Only some Python types map to GraphQL
@@ -94,9 +118,9 @@ Unions of more than one type besides `None`, `Literal`, `tuple`, and generics ot
 aren't generated. `Decimal` is published as `Float`, so clients see a double, which can
 lose precision.
 
-### Identifiers are published as `String`
+### Only `Id` and `UUID4` are published as `ID`
 
-The `ID` scalar is never generated, so identifiers appear as `String` in the schema. AppSync handles the two the same way. A marker type for `ID` would have to be imported into model definitions, which would tie models to the API package and its `graphql` dependency.
+Fields and arguments typed with `pynamo.types.Id` or `pynamo.types.UUID4` appear as the `ID` scalar in the schema. Any other identifier, such as a plain `str`, stays a `String`. They're recognised by the alias itself, so an alias of your own built on `str` is a `String` even if it holds IDs. `UUID4` is recognised by its validator, which pydantic moves off a field's type, so the schema puts a field's metadata back on its type before mapping it. AppSync handles `ID` and `String` values the same way; the difference only shows in the schema clients see.
 
 ### Model properties are fields only when annotated
 
@@ -219,3 +243,25 @@ The timeout is scheduled with `signal.alarm`, which replaces any other `SIGALRM`
 ### Handlers are synchronous and their results are ignored
 
 Handlers are plain functions called one record at a time, in batch order. `async def` handlers aren't awaited, and return values are discarded.
+
+## Types (`pynamo.types`)
+
+### `Datetime` stores every value in UTC
+
+`Datetime` converts a value to UTC when it's validated, so the offset it was given with is lost: `12:00+02:00` is read back as `10:00+00:00`. This keeps key text in time order, as every stored value has the same `+00:00` suffix. A naive datetime is rejected rather than assumed to be UTC, as its moment in time is unknown. A plain `datetime` field is also stored as ISO 8601 text, but keeps the offset it was given, or none if it's naive.
+
+### Types with defaults are plain aliases
+
+`DatetimeNow` and `UUID4` are plain `Annotated` aliases rather than `type` statements, because pydantic ignores a `Field` default inside a `type` alias. The other types are `type` aliases. Either kind is used the same way as an annotation.
+
+### `UUID4` is text, not `uuid.UUID`
+
+`UUID4` holds a `str`, as DynamoDB and key templates need text. It's checked to be a version 4 UUID and rewritten in lowercase hyphenated form, so `0C3E...` and `0c3e...` give the same key. Defaults aren't validated by pydantic, which is safe here as they're always generated as version 4.
+
+### `Id` rejects `#`
+
+`#` separates the parts of a key in pynamo's templates, so an `Id` containing one could make two keys look alike, e.g. `ORDER#a#b`. `Id` also rejects whitespace and the empty string. Use `str` for identifiers that need either.
+
+### `Email`, `Telephone` and `UKAddress` only check their shape
+
+`Email` and `Telephone` are matched against simple patterns to avoid extra dependencies, so they accept addresses and numbers that don't exist. `UKAddress` is UK-only and doesn't check its postcode against the postcode format.

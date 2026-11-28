@@ -51,6 +51,27 @@ class Order(DynamoModel):
 
 A `KeyPair` without a template, such as `KeyPair("order_id")`, is a column key: the model's own field of that name, stored as it is rather than generated. In `single_table_indexes`, a `None` template does the same, e.g. `base=(None, "ORDER")` makes `PK` the model's `PK` field. See [CONSIDERATIONS.md](CONSIDERATIONS.md) for how column keys differ.
 
+### Sparse secondary indexes
+
+Local and global secondary indexes are sparse. When any attribute a secondary index is built from is `None`, none of that index's keys are written, so the item is left out of the index rather than stored under a key like `BUILDING#None`. This lets an index use an optional attribute, such as a foreign key:
+
+```python
+class Asset(DynamoModel):
+    asset_id: str
+    building_id: str | None = None
+
+    class Meta:
+        indexes = single_table_indexes(
+            base=("ASSET#{asset_id}", "ASSET"),
+            global_indexes=[("BUILDING#{building_id}", "ASSET#{asset_id}")],
+        )
+
+
+Asset(asset_id="a1").put()  # Writes PK and SK, but not GSI1PK or GSI1SK
+```
+
+Setting the attribute to `None` later, with `put` or `update`, removes the index's keys, and giving it a value writes them all again. The primary index isn't sparse, as every item needs its key.
+
 These rules are checked when the class is defined:
 
 - Every model declares its own `Meta`, including subclasses of another model, so a model never silently reuses another's keys. A model without one raises `TypeError`.
@@ -88,6 +109,9 @@ builds the primary key from the `key` mapping and returns the item. The mapping 
 exactly the attributes the primary key is built from: a missing one raises `ValueError`
 (`KeyError` for a column key), and so does one the key doesn't use. The model is
 attached to the table and checkpointed.
+
+For a model with a single item, whose key templates reference no attributes (e.g.
+`base=("SETTINGS", "SETTINGS")`), the key can be left out: `Settings.get()`.
 
 ### `put`
 
@@ -142,7 +166,7 @@ Account.update({"account_id": "a1"}, {"identity": {"username": "new"}})
 Account.update({"account_id": "a1"}, {"likes": Increment(1)})
 ```
 
-- **`changes` can't be empty**, otherwise `update` raises `ValueError`.
+- **`changes` can't be empty**, otherwise `update` raises `ValueError`. For a model whose key templates reference no attributes, leave the key out and pass the changes by name: `Settings.update(changes={"theme": "dark"})`.
 - **The primary key can't be changed.** A change to an attribute the primary key is
   built from raises `ValueError`; delete the item and put it under its new key instead.
 - **Values are validated before anything is sent.** Each one is checked with its field's
@@ -164,7 +188,8 @@ It returns the updated item, attached and checkpointed. See
 ### `remove`
 
 `Order.remove({"customer_id": "c1", "date": "2024-01-01", "order_id": "o1"})` deletes an
-item without needing its model. It takes the same `key` mapping as `get`.
+item without needing its model. It takes the same `key` mapping as `get`, which can
+likewise be left out for a single-item model: `Settings.remove()`.
 
 ### `query`
 
@@ -285,8 +310,11 @@ secondary index, so the same filtering applies when you scan an index.
 
 ### `put` writes attributes as pydantic dumps them
 
-`put` sends `model_dump(by_alias=True)` to boto3 unchanged. Attribute types that boto3
-can't serialise, such as `float` (use `Decimal`) or `datetime`, make the write fail.
+`put` sends `model_dump(by_alias=True)` to boto3, with floats converted to `Decimal` and
+datetimes, dates and times to `isoformat()` text, as boto3 can't serialise them. Keys,
+filter values and comparator operands are converted the same way, so they match what was
+stored. Other types boto3 can't serialise make the write fail. Use
+[`pynamo.types.Datetime`](types.md#datetime) to store every datetime in UTC.
 Key templates format values with `str.format`, so a `None` attribute becomes the text
 `"None"` in its key rather than leaving that index's key out.
 

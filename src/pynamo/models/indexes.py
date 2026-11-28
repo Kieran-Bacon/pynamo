@@ -5,13 +5,33 @@ is generated from, e.g. `"USER#{user_id}"`, or no template, when the key is the 
 field of the same name.
 """
 
+import datetime
 import string
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, ClassVar
 
 import pydantic
 
-_formatter = string.Formatter()
+from .values import to_dynamo
+
+
+class _KeyFormatter(string.Formatter):
+    """A `str.format` formatter that writes datetimes in ISO 8601 by default.
+
+    `str(datetime)` separates the date and time with a space, so a template field
+    without a format spec, e.g. `{created}`, uses `isoformat()` instead. A field with a
+    format spec or conversion, e.g. `{created:%Y-%m-%d}` or `{created!s}`, is left to the
+    standard formatting.
+    """
+
+    def format_field(self, value: Any, format_spec: str) -> Any:
+        """Format a field's value, using `isoformat()` for a datetime without a spec."""
+        if isinstance(value, datetime.datetime) and not format_spec:
+            return value.isoformat()
+        return super().format_field(value, format_spec)
+
+
+_formatter = _KeyFormatter()
 
 
 def _unparse_format_string(parsed_tuples) -> str:
@@ -152,6 +172,10 @@ class KeyPair:
     def format(self, values: Mapping[str, Any], partial: bool = False) -> str:
         """Get the key's value: the template filled from `values`, or the column's value.
 
+        A datetime filling a template field without a format spec is written with
+        `isoformat()`, e.g. `2026-01-02T03:04:05+00:00`. A column's value is converted
+        as it's stored (see `.values`), so a float or datetime matches the stored item.
+
         Raises:
             KeyError: If a value the key needs isn't in `values`
         """
@@ -167,24 +191,66 @@ class KeyPair:
                     break
                 else:
                     raise ValueError("Not all required attributes were provided")
-            return _unparse_format_string(parts).format_map(values)
-        return values[self.name]
+            # The key formatter writes datetimes without a format spec in ISO 8601
+            return _formatter.vformat(_unparse_format_string(parts), (), values)
+
+        # A column key is the field's stored value, so convert it as the dump is
+        return to_dynamo(values[self.name])
 
 
-class Index:
+class _IndexKeys:
+    """The keys an index defines, and the key values it generates for an item.
+
+    Secondary indexes are sparse: an item with None for any attribute an index is built
+    from is left out of the index, so none of its keys are generated. The primary index
+    sets `sparse` to False, as every item needs its primary key.
+
+    Attributes:
+        sparse: Whether an item with a None attribute is left out of the index
+        attributes: The model attributes the index's keys are built from
+        generated_keys: The index's template keys, which are written alongside the
+            fields; column keys are fields, so the model dump already writes them
+    """
+
+    sparse: ClassVar[bool] = True
+
+    def __init__(self, keys: tuple[KeyPair, ...]):
+        """Record what the index's keys are built from and which are generated."""
+        self.attributes = frozenset(
+            attribute for key in keys for attribute in key.attributes
+        )
+        self.generated_keys = tuple(key for key in keys if not key.is_column)
+
+    def is_skipped(self, values: Mapping[str, Any]) -> bool:
+        """Whether a sparse index leaves the item out, as a given attribute is None."""
+        return self.sparse and any(
+            values[attribute] is None for attribute in self.attributes & values.keys()
+        )
+
+    def generate(self, values: Mapping[str, Any]) -> dict[str, Any]:
+        """Get each generated key's value, or none if the item is left out of the index.
+
+        Raises:
+            ValueError: If a value a template key needs isn't in `values`
+        """
+        if self.is_skipped(values):
+            return {}
+        return {key.name: key.format(values) for key in self.generated_keys}
+
+
+class Index(_IndexKeys):
     """The partition and sort key shared by the primary and global secondary indexes.
 
     Attributes:
         partition: The partition key
         sort: The sort key
-        attributes: The model attributes either key is built from
     """
 
     def __init__(self, partition: KeyPair, sort: KeyPair):
         """Record the index's partition and sort keys."""
+        super().__init__((partition, sort))
         self.partition = partition
         self.sort = sort
-        self.attributes = frozenset({*partition.attributes, *sort.attributes})
 
     def validate(self, model: type[pydantic.BaseModel]):
         """Check both keys only reference attributes the model defines.
@@ -228,10 +294,13 @@ class PrimaryIndex(Index):
     """A primary index is a unique identifier for a model instance.
 
     It is used to identify the instance in the database, and to update or delete it.
+    Every item needs one, so it isn't sparse.
     """
 
+    sparse = False
 
-class LocalIndex:
+
+class LocalIndex(_IndexKeys):
     """An alternative sort key, which shares the primary index's partition key.
 
     Attributes:
@@ -241,6 +310,7 @@ class LocalIndex:
 
     def __init__(self, name: str, sort: KeyPair):
         """Record the index's name and sort key."""
+        super().__init__((sort,))
         self.name = name
         self.sort = sort
 
@@ -252,18 +322,6 @@ class LocalIndex:
             ValueError: If the key references an attribute the model doesn't define
         """
         self.sort.validate(model)
-
-    def generate(self, values: dict[str, Any], partial: bool = False):
-        """Get the sort key value from attribute values.
-
-        The partition key is the primary index's, so it isn't included.
-
-        Raises:
-            KeyError: If a value the key needs isn't in `values`
-        """
-        return {
-            self.sort.name: self.sort.format(values, partial=partial),
-        }
 
 
 class GlobalSecondaryIndex(Index):

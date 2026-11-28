@@ -105,9 +105,12 @@ The three subpackages share models but don't depend on each other:
 - `pynamo.api` serves any pydantic model, not just `DynamoModel`s, so it can front data stored elsewhere.
 - `pynamo.streams` validates change images as any pydantic model, so it can consume changes from a table written by other code.
 
+`pynamo.types` holds common field types, such as UTC datetimes and generated IDs, that every part can use.
+
 ## Guides
 
 - [Models](models.md): defining models and their keys, reading and writing them with `get`, `query`, `scan`, `put`, `update`, `delete` and `remove`, and querying several models at once with `DynamoCollection`.
 - [GraphQL API](api.md): registering resolvers, how Python types map to GraphQL, and deploying the router to AppSync.
 - [Streams](streams.md): registering change handlers, how a change finds its handler, and how failures and timeouts are retried.
+- [Types](types.md): shared field types that are safe to store, such as `Datetime`, `UUID4`, `Email` and `UKAddress`.
 - [Considerations](CONSIDERATIONS.md): the limitations and quirks of each part.

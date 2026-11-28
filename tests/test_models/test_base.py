@@ -272,6 +272,67 @@ def test_put_rejects_a_changed_primary_key(order, table):
         order.put()
 
 
+class Asset(DynamoModel):
+    """An asset with sparse indexes on its optional building and room."""
+
+    asset_id: str
+    building_id: str | None = None
+    room_id: str | None = None
+
+    class Meta:
+        indexes = single_table_indexes(
+            base=("ASSET#{asset_id}", "ASSET"),
+            local=["ROOM#{room_id}"],
+            global_indexes=[("BUILDING#{building_id}", "ASSET#{asset_id}")],
+        )
+
+
+def test_put_leaves_items_out_of_indexes_built_from_none(table):
+    Asset(asset_id="a1").put(table)
+    item = table.put_item.call_args.kwargs["Item"]
+    assert item == {
+        "asset_id": "a1",
+        "building_id": None,
+        "room_id": None,
+        "PK": "ASSET#a1",
+        "SK": "ASSET",
+    }
+
+    Asset(asset_id="a1", building_id="b1", room_id="r1").put(table)
+    item = table.put_item.call_args.kwargs["Item"]
+    assert (item["LSI1SK"], item["GSI1PK"], item["GSI1SK"]) == (
+        "ROOM#r1",
+        "BUILDING#b1",
+        "ASSET#a1",
+    )
+
+
+def test_put_removes_and_restores_sparse_index_keys(table):
+    asset = Asset(asset_id="a1", building_id="b1").attach(table).put()
+
+    # Clearing the attribute removes every key of its index
+    asset.building_id = None
+    asset.put()
+    arguments = table.update_item.call_args.kwargs
+    assert arguments["UpdateExpression"] == "SET #u0 = :u0 REMOVE #u1, #u2"
+    assert arguments["ExpressionAttributeNames"] == {
+        "#u0": "building_id",
+        "#u1": "GSI1PK",
+        "#u2": "GSI1SK",
+    }
+
+    # Setting it again writes them all back
+    asset.building_id = "b2"
+    asset.put()
+    arguments = table.update_item.call_args.kwargs
+    assert arguments["UpdateExpression"] == "SET #u0 = :u0, #u1 = :u1, #u2 = :u2"
+    assert arguments["ExpressionAttributeValues"] == {
+        ":u0": "b2",
+        ":u1": "BUILDING#b2",
+        ":u2": "ASSET#a1",
+    }
+
+
 # Get
 
 
@@ -284,6 +345,32 @@ def test_get_builds_the_key_from_the_key_values(order_model, order_item, table):
 def test_get_rejects_attributes_the_key_is_not_built_from(order_model, table):
     with pytest.raises(ValueError, match="not built from the attribute.*status"):
         order_model.get(ORDER_KEY_VALUES | {"status": "open"}, table=table)
+    table.get_item.assert_not_called()
+
+
+class Settings(DynamoModel):
+    """A single-item model, whose primary key is built from no attributes."""
+
+    theme: str
+
+    class Meta:
+        indexes = single_table_indexes(base=("SETTINGS", "SETTINGS"))
+
+
+SETTINGS_KEY = {"PK": "SETTINGS", "SK": "SETTINGS"}
+"""The only primary key `Settings` has."""
+
+
+def test_get_needs_no_key_when_the_key_uses_no_attributes(table):
+    table.get_item.return_value = {"Item": {"theme": "dark"}}
+
+    assert Settings.get(table=table).theme == "dark"
+    table.get_item.assert_called_once_with(Key=SETTINGS_KEY)
+
+
+def test_get_without_a_key_still_requires_the_key_attributes(order_model, table):
+    with pytest.raises(ValueError, match="Not all required attributes"):
+        order_model.get(table=table)
     table.get_item.assert_not_called()
 
 
@@ -348,6 +435,11 @@ def test_key_attributes_can_share_names_with_parameters(table):
     table.get_item.assert_called_once_with(Key=key)
     Setting.remove({"table": "t1"}, table=table)
     table.delete_item.assert_called_once_with(Key=key)
+
+
+def test_remove_needs_no_key_when_the_key_uses_no_attributes(table):
+    Settings.remove(table=table)
+    table.delete_item.assert_called_once_with(Key=SETTINGS_KEY)
 
 
 def test_remove_requires_the_key_attributes(order_model, table):
