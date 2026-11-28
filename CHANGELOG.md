@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file.
 
-## [0.1.0b3] - Unreleased
+## [0.1.0b3] - 2026-11-28
 
 ### Added
 
@@ -16,17 +16,21 @@ All notable changes to this project are documented in this file.
 
 ### Changed
 
+- `get`, `remove` and `update` no longer need a key for models whose key templates reference no attributes, such as single-item settings models: `Settings.get()`, `Settings.update(changes={...})` and `Settings.remove()`. Leaving the key out on a model whose key needs attribute values still raises `ValueError`.
+
 - Fields and arguments typed `pynamo.types.Id` or `pynamo.types.UUID4` are published as the GraphQL `ID` scalar instead of `String`, including when nullable or inside lists.
 
 - `update` rewrites every key of a secondary index built from a changed attribute, not only the key the attribute is in, so it needs values for all of the index's attributes unless one is `None`.
 
 - Datetimes in key templates are written with `isoformat()` when the template field has no format spec, so `{created}` becomes `2026-01-02T03:04:05+00:00` rather than `2026-01-02 03:04:05+00:00`. Keys stored with the old format won't match; add a format spec or `!s` conversion to keep it.
 
-## [0.1.0b2]
+## [0.1.0b2] - 2026-11-21
 
 ### Changed
 
-- `get`, `remove` and `update` no longer need a key for models whose key templates reference no attributes, such as single-item settings models: `Settings.get()`, `Settings.update(changes={...})` and `Settings.remove()`. Leaving the key out on a model whose key needs attribute values still raises `ValueError`.
+- The package is renamed from `tidal` to `pynamo`, published as `aws-pynamo`.
+
+- Models are configured with a `Meta` class, and conditions and updates are rebuilt around it. `DynamoCollection` queries several models that share a partition at once.
 
 ## [0.1.0b1]
 
