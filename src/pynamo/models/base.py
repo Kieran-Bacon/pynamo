@@ -239,13 +239,14 @@ class DynamoModel(pydantic.BaseModel):
     def _item(self) -> dict[str, Any]:
         """Get the item as stored: the model's attributes plus every generated key.
 
-        Column keys are model fields, so are already among the attributes.
+        Column keys are model fields, so are already among the attributes. A secondary
+        index built from a None attribute is sparse, so adds no keys.
         """
         item = self.model_dump(by_alias=True)
-        for key in self._meta.generated_keys:
+        for index in self._meta.indexes:
             # Templates may reference properties as well as fields, so read attributes
-            values = {name: getattr(self, name) for name in key.attributes}
-            item[key.name] = key.format(values)
+            values = {name: getattr(self, name) for name in index.attributes}
+            item |= index.generate(values)
         return item
 
     def _update_arguments(self, item: dict[str, Any]) -> dict[str, Any] | None:
@@ -420,8 +421,9 @@ class DynamoModel(pydantic.BaseModel):
         model validators) before anything is sent. A mapping for a field that holds a
         model updates only the keys it names; any other value, including a model
         instance, replaces the attribute. `UpdateAction`s such as `Increment` are
-        applied by DynamoDB. Secondary index keys built from changed attributes are
-        regenerated. E.g.
+        applied by DynamoDB. Every key of a secondary index built from a changed
+        attribute is regenerated, or removed when a value is None, as the index is
+        sparse. E.g.
 
             Post.update({"user_id": "u1", "post_id": "p1"}, {"likes": Increment(1)})
             User.update({"user_id": "u1"}, {"identity": {"username": "new"}})
@@ -468,11 +470,21 @@ class DynamoModel(pydantic.BaseModel):
         validated = cls._fields.collect(changes, (), expression)
         known = {**key, **validated}
 
-        # Rewrite generated keys built from a changed attribute; actions and partial
-        # changes have no value, so the key raises if it needs one
-        for generated in cls._meta.generated_keys:
-            if changes.keys() & generated.attributes:
-                expression.set((generated.name,), generated.format(known))
+        # Rewrite every key of an index built from a changed attribute, as a sparse
+        # index may be missing its other keys; actions and partial changes have no
+        # value, so the index raises if it needs one
+        for index in cls._meta.indexes:
+            if not changes.keys() & index.attributes:
+                continue
+
+            # No keys means a None attribute leaves the item out of the index
+            generated = index.generate(known)
+            if generated:
+                for name, value in generated.items():
+                    expression.set((name,), value)
+            else:
+                for generated_key in index.generated_keys:
+                    expression.remove((generated_key.name,))
 
         try:
             response = table.update_item(

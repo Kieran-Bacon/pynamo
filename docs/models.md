@@ -51,6 +51,27 @@ class Order(DynamoModel):
 
 A `KeyPair` without a template, such as `KeyPair("order_id")`, is a column key: the model's own field of that name, stored as it is rather than generated. In `single_table_indexes`, a `None` template does the same, e.g. `base=(None, "ORDER")` makes `PK` the model's `PK` field. See [CONSIDERATIONS.md](CONSIDERATIONS.md) for how column keys differ.
 
+### Sparse secondary indexes
+
+Local and global secondary indexes are sparse. When any attribute a secondary index is built from is `None`, none of that index's keys are written, so the item is left out of the index rather than stored under a key like `BUILDING#None`. This lets an index use an optional attribute, such as a foreign key:
+
+```python
+class Asset(DynamoModel):
+    asset_id: str
+    building_id: str | None = None
+
+    class Meta:
+        indexes = single_table_indexes(
+            base=("ASSET#{asset_id}", "ASSET"),
+            global_indexes=[("BUILDING#{building_id}", "ASSET#{asset_id}")],
+        )
+
+
+Asset(asset_id="a1").put()  # Writes PK and SK, but not GSI1PK or GSI1SK
+```
+
+Setting the attribute to `None` later, with `put` or `update`, removes the index's keys, and giving it a value writes them all again. The primary index isn't sparse, as every item needs its key.
+
 These rules are checked when the class is defined:
 
 - Every model declares its own `Meta`, including subclasses of another model, so a model never silently reuses another's keys. A model without one raises `TypeError`.

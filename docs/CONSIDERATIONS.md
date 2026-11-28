@@ -40,14 +40,20 @@ raises `ValueError`. Set the whole attribute with a model instance first.
 
 ### `update` can't rewrite index keys from partial or computed values
 
-A secondary index key is rewritten whole, so every attribute in its template needs a
-plain value: either one passed to `update` or a primary key value. An update that
-touches a key attribute raises `ValueError` before anything is sent in these cases:
+When an update changes an attribute a secondary index is built from, every key of that index is rewritten, not only the key the attribute is in. Secondary indexes are sparse, so the item may be missing the index's other keys. Every attribute of the index therefore needs a plain value: either one passed to `update` or a primary key value. The exception is a `None` value, which removes the index's keys without needing the others. An update that touches an index attribute raises `ValueError` before anything is sent in these cases:
 
-- another attribute of that key isn't given;
+- another attribute of that index isn't given;
 - the attribute is given a nested mapping or an `Increment`.
 
 A key built from a property is never rewritten, because `update` can't tell which fields the property reads. Changing those fields leaves the stored key with its old value, without an error. Use `put` for these changes.
+
+### Secondary indexes are always sparse
+
+A local or global secondary index built from an attribute that is `None` writes none of its keys, so the item is left out of the index. There's no option to write the `None` instead. Some consequences:
+
+- Querying a secondary index with `None` for an attribute builds a key like `BUILDING#None`, which only matches items written before indexes were sparse. Those items keep their old keys until they're written again.
+- A column key holding `None` is still dumped as `NULL`, which DynamoDB rejects for a key attribute. Use a template key for an optional attribute.
+- The primary index isn't sparse, so a `None` there is still formatted into the key, e.g. `USER#None`.
 
 ### `Increment` isn't validated against the field
 
@@ -63,6 +69,10 @@ A key with no template, such as `PrimaryIndex(KeyPair("player_id"), KeyPair("poi
 - Values passed to `get`, `remove`, `update` and `query` for the key are used as they are, without being validated as the field. A key that holds a number needs a number: `{"points": "5"}` won't match an item stored with `points=5`.
 - `Equal`, `Between`, `BeginsWith`, `GreaterThan`, `GreaterThanOrEqual`, `LessThan` and `LessThanOrEqual` on a column sort key are applied to the key's value directly, so they compare it as its own type. The other comparators are filters.
 - `scan` and `DynamoCollection` have no key prefix to match on, so a model whose primary keys are both column keys matches every item in its table.
+
+### Datetimes in key templates are written in ISO 8601
+
+A datetime filling a template field without a format spec, such as `{created}`, is written with `isoformat()`, e.g. `2026-01-02T03:04:05+00:00`, rather than `str()`'s space-separated form. A format spec (`{created:%Y-%m-%d}`) or conversion (`{created!s}`) opts out and uses standard `str.format` behaviour. Only `datetime.datetime` is affected: `str()` of a `date` is already ISO 8601. Timezone-aware and naive datetimes produce different text (`+00:00` or nothing), so mixing them in one key breaks its sort order and lookups. Column keys aren't templates, so a datetime column key is stored by the normal field dump.
 
 ### Sort key ranges compare key text, not attribute values
 

@@ -2,7 +2,19 @@
 
 All notable changes to this project are documented in this file.
 
-## [0.1.0b2] - Unreleased
+## [0.1.0b3] - Unreleased
+
+### Added
+
+- Secondary indexes are sparse: when an attribute a local or global secondary index is built from is `None`, its keys aren't written, so the item is left out of the index instead of being stored under a key like `BUILDING#None`. This allows indexes on optional attributes, such as foreign keys. Setting the attribute to `None` with `put` or `update` removes the index's keys.
+
+### Changed
+
+- `update` rewrites every key of a secondary index built from a changed attribute, not only the key the attribute is in, so it needs values for all of the index's attributes unless one is `None`.
+
+- Datetimes in key templates are written with `isoformat()` when the template field has no format spec, so `{created}` becomes `2026-01-02T03:04:05+00:00` rather than `2026-01-02 03:04:05+00:00`. Keys stored with the old format won't match; add a format spec or `!s` conversion to keep it.
+
+## [0.1.0b2]
 
 ### Changed
 

@@ -103,6 +103,15 @@ class _UpdateExpression:
         else:
             self._set_clauses.append(f"{placeholder_path} = {self._value(value)}")
 
+    def remove(self, path: tuple[str, ...]):
+        """Add a clause removing the attribute at `path`.
+
+        Args:
+            path: The attribute names from the top-level attribute down
+        """
+        placeholder_path = ".".join(self._name(name) for name in path)
+        self._remove_clauses.append(placeholder_path)
+
     def add_changes(self, before: Mapping[str, Any], after: Mapping[str, Any]) -> bool:
         """Add clauses turning the stored item `before` into `after`.
 
@@ -120,7 +129,7 @@ class _UpdateExpression:
         for name in changed:
             self.set((name,), after[name])
         for name in removed:
-            self._remove_clauses.append(self._name(name))
+            self.remove((name,))
         return bool(changed or removed)
 
     def arguments(self) -> dict[str, Any]:

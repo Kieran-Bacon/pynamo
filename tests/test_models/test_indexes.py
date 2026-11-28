@@ -1,5 +1,6 @@
 """Tests for defining key layouts with `pynamo.models.indexes`."""
 
+import datetime
 from typing import ClassVar
 
 import pytest
@@ -53,6 +54,43 @@ def test_index_format_rejects_attributes_the_key_is_not_built_from():
 
     with pytest.raises(ValueError, match="not built from the attribute.*name"):
         index.format({"user_id": "u1", "name": "n"})
+
+
+def test_indexes_record_their_attributes_and_generated_keys():
+    index = GlobalSecondaryIndex(
+        "GSI1", KeyPair("client_id"), KeyPair("GSI1SK", "DOC#{created}#{doc_id}")
+    )
+    assert index.attributes == {"client_id", "created", "doc_id"}
+    # Column keys are written by the model dump, so only template keys are generated
+    assert index.generated_keys == (index.sort,)
+
+    local = LocalIndex("LSI1", KeyPair("LSI1SK", "ROOM#{room_id}"))
+    assert local.attributes == {"room_id"}
+    assert local.generated_keys == (local.sort,)
+
+
+def test_secondary_indexes_are_sparse():
+    gsi = GlobalSecondaryIndex(
+        "GSI1",
+        KeyPair("GSI1PK", "BUILDING#{building_id}"),
+        KeyPair("GSI1SK", "ASSET#{asset_id}"),
+    )
+    lsi = LocalIndex("LSI1", KeyPair("LSI1SK", "ROOM#{room_id}"))
+
+    # A None attribute leaves out every key of the index
+    assert gsi.generate({"building_id": None, "asset_id": "a1"}) == {}
+    assert lsi.generate({"room_id": None}) == {}
+    assert gsi.generate({"building_id": "b1", "asset_id": "a1"}) == {
+        "GSI1PK": "BUILDING#b1",
+        "GSI1SK": "ASSET#a1",
+    }
+    # Only the values given are checked, so a None is enough to skip the index
+    assert gsi.generate({"building_id": None}) == {}
+
+
+def test_the_primary_index_is_not_sparse():
+    index = PrimaryIndex(KeyPair("PK", "USER#{user_id}"), KeyPair("SK", "USER"))
+    assert index.generate({"user_id": None}) == {"PK": "USER#None", "SK": "USER"}
 
 
 def test_factory_sets_primary_and_secondary_indexes():
@@ -160,3 +198,19 @@ def test_format_specs_and_conversions_are_allowed(table):
 
     Event(id="e1", timestamp=42).put(table)
     assert table.put_item.call_args.kwargs["Item"]["LSI1SK"] == "AT#0000000042e1"
+
+
+def test_datetimes_without_a_format_spec_are_iso_formatted():
+    created = datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.UTC)
+
+    # A bare field uses isoformat, rather than str's space separator
+    assert KeyPair("SK", "AT#{created}").format({"created": created}) == (
+        "AT#2026-01-02T03:04:05+00:00"
+    )
+    # A format spec or conversion is left to the standard formatting
+    assert KeyPair("SK", "AT#{created:%Y-%m-%d}").format({"created": created}) == (
+        "AT#2026-01-02"
+    )
+    assert KeyPair("SK", "AT#{created!s}").format({"created": created}) == (
+        "AT#2026-01-02 03:04:05+00:00"
+    )

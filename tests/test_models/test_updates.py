@@ -145,6 +145,57 @@ def test_index_keys_need_every_attribute_they_are_built_from(table):
     table.update_item.assert_not_called()
 
 
+class Document(DynamoModel):
+    """A document with a sparse index on its optional client."""
+
+    document_id: str
+    title: str
+    client_id: str | None = None
+
+    class Meta:
+        indexes = single_table_indexes(
+            base=("DOCUMENT#{document_id}", "DOCUMENT"),
+            global_indexes=[("CLIENT#{client_id}", "DOCUMENT#{title}")],
+        )
+
+
+DOCUMENT_KEY = {"document_id": "d1"}
+"""The attribute values document d1's primary key is built from."""
+
+
+def test_a_none_value_removes_every_key_of_a_sparse_index(table):
+    table.update_item.return_value = {"Attributes": {"document_id": "d1", "title": "t"}}
+
+    # Removing the keys doesn't need the index's other attributes
+    Document.update(DOCUMENT_KEY, {"client_id": None}, table=table)
+    arguments = table.update_item.call_args.kwargs
+    assert arguments["UpdateExpression"] == "SET #u0 = :u0 REMOVE #u1, #u2"
+    assert arguments["ExpressionAttributeNames"] == {
+        "#u0": "client_id",
+        "#u1": "GSI1PK",
+        "#u2": "GSI1SK",
+    }
+
+
+def test_a_value_rewrites_every_key_of_a_sparse_index(table):
+    table.update_item.return_value = {
+        "Attributes": {"document_id": "d1", "title": "t", "client_id": "c1"}
+    }
+
+    # The item may have been left out of the index, so both keys are written
+    Document.update(DOCUMENT_KEY, {"client_id": "c1", "title": "t"}, table=table)
+    assert table.update_item.call_args.kwargs["ExpressionAttributeValues"] == {
+        ":u0": "c1",
+        ":u1": "t",
+        ":u2": "CLIENT#c1",
+        ":u3": "DOCUMENT#t",
+    }
+
+    # So every attribute of the index is needed, not just those of the changed key
+    with pytest.raises(ValueError, match="Not all required attributes"):
+        Document.update(DOCUMENT_KEY, {"client_id": "c2"}, table=table)
+
+
 def test_primary_key_attributes_cannot_be_changed(table):
     with pytest.raises(
         ValueError, match="can't update primary key attribute.*account_id"
