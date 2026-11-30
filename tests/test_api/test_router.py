@@ -12,6 +12,7 @@ from pynamo.api import (
     Cognito,
     CognitoUser,
     ForbiddenError,
+    GraphQLApiError,
     Iam,
     IamCaller,
     NotCognitoUserError,
@@ -536,3 +537,35 @@ def test_a_user_pool_alone_prints_aws_auth_for_groups():
     sdl = router.sdl()
     assert 'admin: String! @aws_auth(cognito_groups: ["admins"])\n' in sdl
     assert "  ping: String!\n" in sdl
+
+
+# Errors AppSync reports
+
+
+class SiteClosedError(GraphQLApiError):
+    """An app's own error, reported to clients by its class name."""
+
+
+def test_resolver_errors_reach_the_lambda_runtime_unchanged():
+    router = Router()
+
+    @router.query()
+    def site() -> str:
+        raise SiteClosedError("The site is closed")
+
+    # The runtime reports `type(error).__name__` as errorType and `str(error)` as errorMessage
+    with pytest.raises(SiteClosedError) as raised:
+        _call(router, "site", None)
+    assert type(raised.value).__name__ == "SiteClosedError"
+    assert str(raised.value) == "The site is closed"
+
+
+def test_auth_errors_are_named_for_their_cause(auth_router):
+    with pytest.raises(GraphQLApiError) as raised:
+        _call(auth_router, "staffOnly", _client("Owner"))
+
+    assert type(raised.value).__name__ == "UserPoolNotAllowedError"
+    assert (
+        str(raised.value)
+        == "Query.staffOnly isn't available to users of the 'client' user pool"
+    )
