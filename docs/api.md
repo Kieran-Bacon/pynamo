@@ -254,7 +254,7 @@ def get_site(site_id: str) -> Site: ...
 ```
 
 Here any staff user may call `getSite`, but only client users in the `Owner` group, and
-backend services over IAM. See [examples/auth.py](../examples/auth.py) for a runnable
+backend services over IAM. See [examples/auth.py](https://github.com/Kieran-Bacon/pynamo/blob/develop/examples/auth.py) for a runnable
 example.
 
 ### Default modes

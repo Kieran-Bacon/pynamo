@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
+- Documentation published on Read the Docs at https://aws-pynamo.readthedocs.io, built with MkDocs from the guides in `docs/`, with an API reference generated from the docstrings. The README now lives at the top of the repository.
+
 - Authorisation modes on fields: `auth=[Cognito(pools=..., groups=...), Iam()]` on `router.query()` and `router.mutation()` lists who may call a field, any one mode being enough. `Router(user_pools={"staff": "<pool id>", ...})` names the API's Cognito user pools for `Cognito(pools=...)`, and `Router(default_auth=...)` applies to fields without their own `auth`. An included router passes its `default_auth` to its fields without their own, falling back to the including router's.
 
 - The router checks the caller against a field's modes before the resolver runs, including the caller's user pool, which AppSync's group directives can't tell apart. A user of a pool the field doesn't allow raises the new `UserPoolNotAllowedError`, and other refused callers the new `ForbiddenError`, both `PermissionError`s. `Router(enforce_auth=False)` turns the check off.

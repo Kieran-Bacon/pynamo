@@ -1,7 +1,6 @@
 # Considerations
 
-These are the limitations and quirks of the implementation, to be worked into the
-package documentation.
+These are the limitations and quirks of each part of pynamo, worth knowing before relying on it.
 
 ## Models (`pynamo.models`)
 

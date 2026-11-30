@@ -1,0 +1,3 @@
+# pynamo.api
+
+::: pynamo.api
