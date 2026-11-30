@@ -277,6 +277,19 @@ class Router:
         multi_auth = self.multi_auth if include_auth_directives else None
         return print_sdl(schema, multi_auth)
 
+    def resolver_manifest(self) -> list[dict[str, str]]:
+        """List the root fields the Lambda function must be attached to as a resolver.
+
+        Returns:
+            A `{"type": ..., "field": ...}` entry per resolver, with GraphQL names,
+            sorted by type and then field so the list is stable
+        """
+        manifest = [
+            {"type": operation, "field": name}
+            for operation, name in sorted(self._resolvers)
+        ]
+        return manifest
+
     def __call__(self, event: AppSyncEvent, context: object = None) -> Any:
         """Resolve an AppSync event; usable as the Lambda handler.
 

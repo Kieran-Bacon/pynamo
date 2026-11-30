@@ -23,6 +23,10 @@ graphql = [
     "graphql-core>=3.3.2",
 ]
 
+# Generates schema.graphql and resolvers.json from a router; needs the graphql extra
+[project.scripts]
+pynamo-appsync = "pynamo.api.generate:main"
+
 # Build with hatchling, shipping only the pynamo package (not the stray root __init__.py)
 [build-system]
 requires = ["hatchling>=1.27"]
