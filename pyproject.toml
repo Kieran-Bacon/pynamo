@@ -1,6 +1,6 @@
 [project]
 name = "aws-pynamo"
-version = "0.1.0b5"
+version = "0.1.0b6"
 description = "Event-driven applications on DynamoDB and AWS AppSync, built from pydantic models."
 readme = "README.md"
 license = "MIT"
