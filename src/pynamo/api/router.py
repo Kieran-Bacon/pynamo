@@ -29,7 +29,7 @@ from .codec import decode_arguments, encode_result
 from .errors import ResolverNotFoundError, SchemaError
 from .events import AppSyncEvent
 from .resolvers import Operation, Resolver
-from .schema import NameConverter, build_schema, print_sdl
+from .schema import GroupDirective, NameConverter, build_schema, print_sdl
 
 log = logging.getLogger(__name__)
 
@@ -67,6 +67,8 @@ class Router:
             names
         enforce_groups: Whether resolvers limited to groups check the caller's groups
             before running
+        multi_auth: Whether the API has authorisation modes besides its Cognito user
+            pool, which changes the directive printed
         _resolvers: Each resolver, by its root type and GraphQL name
         _schema: The schema built from the resolvers, until another is registered
     """
@@ -76,6 +78,7 @@ class Router:
         *,
         name_converter: NameConverter | None = to_camel,
         enforce_groups: bool = True,
+        multi_auth: bool = False,
     ) -> None:
         """Create a router.
 
@@ -83,12 +86,15 @@ class Router:
             name_converter: Converts Python names to GraphQL names; camelCase by
                 default, or None to keep Python names
             enforce_groups: Whether to check the caller is in one of a resolver's
-                groups before running it; turn off only when AppSync enforces the
-                groups instead
+                groups before running it
+            multi_auth: Whether the API has authorisation modes besides its Cognito
+                user pool, which must be the default mode. Fields are then printed
+                with `@aws_cognito_user_pools` rather than `@aws_auth`
         """
         # `str` returns a string unchanged, so it keeps the Python names
         self.name_converter: NameConverter = name_converter or str
         self.enforce_groups = enforce_groups
+        self.multi_auth = multi_auth
         self._resolvers: dict[tuple[str, str], Resolver] = {}
         self._schema: GraphQLSchema | None = None
 
@@ -218,14 +224,23 @@ class Router:
             self._schema = build_schema(self._resolvers.values(), self.name_converter)
         return self._schema
 
-    def sdl(self) -> str:
+    def sdl(self, include_group_directives: bool = True) -> str:
         """Print the schema as SDL to deploy the AppSync API with.
+
+        Args:
+            include_group_directives: Whether fields limited to groups carry the AppSync
+                directive enforcing them; leave them out to deploy an API open to
+                every caller, e.g. for testing
 
         Raises:
             SchemaError: If a resolver can't be represented in the schema
         """
         schema = self.schema()
-        return print_sdl(schema)
+        directive: GroupDirective | None = None
+        if include_group_directives:
+            # AppSync only allows `@aws_auth` on APIs authorised by a user pool alone
+            directive = "aws_cognito_user_pools" if self.multi_auth else "aws_auth"
+        return print_sdl(schema, directive)
 
     def __call__(self, event: AppSyncEvent, context: object = None) -> Any:
         """Resolve an AppSync event; usable as the Lambda handler.

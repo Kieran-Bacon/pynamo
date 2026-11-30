@@ -2,7 +2,8 @@
 
 An AppSync API authorised by a Cognito user pool passes the caller's groups in each
 event. Passing `groups` to `router.query()` or `router.mutation()` limits a field to the
-members of any of those groups, and the router checks this before the resolver runs:
+members of any of those groups. The router checks this before the resolver runs, and
+the printed schema carries the `@aws_auth` directive so AppSync checks it too:
 
 - `myReports` is open to any signed-in user, and returns only their own reports.
 - `allReports` is only for users in the `auditors` or `admins` groups.
@@ -24,7 +25,8 @@ import pydantic
 
 from pynamo.api import AppSyncEvent, CognitoUser, Router
 
-# Groups are checked in the Lambda by default (`enforce_groups=True`)
+# Groups are checked in the Lambda unless `enforce_groups=False`, and by AppSync
+# unless the schema is printed with `sdl(include_group_directives=False)`
 router = Router()
 
 

@@ -214,9 +214,17 @@ AppSync's `Authorization` header holds either the user's ID token or access toke
 
 A field's `groups` are checked against the groups in the caller's token, so removing a user from a group takes effect only when their token expires, an hour by default. The check runs in the Lambda function, so a forbidden caller still costs an invocation. A field limited to groups is open to members of any one of them; requiring several groups at once needs a check in the resolver.
 
-### `enforce_groups=False` relies on AppSync to check groups
+### Group checks are turned off independently
 
-`Router(enforce_groups=False)` skips the group check in the Lambda, for APIs where AppSync enforces the groups. Nothing in the schema enforces them yet, so until it does, turning the check off leaves fields limited to groups open to every caller. The router handling the event decides whether groups are checked, so resolvers copied with `include_router` follow the including router's setting, not the setting of the router they were registered on.
+`Router(enforce_groups=...)` controls the check in the Lambda function, and `sdl(include_group_directives=...)` the directives in the printed schema. With only one on, groups are still enforced; with both off, fields limited to groups are open to every caller, without a warning. The directives only take effect once the printed schema is deployed, so a deployed API keeps its old enforcement until then. The router handling the event or printing the schema decides, so resolvers copied with `include_router` follow the including router's `enforce_groups` and `multi_auth`, not those of the router they were registered on.
+
+### Group directives need Cognito as the default authorisation mode
+
+`@aws_auth` is printed for APIs authorised only by a Cognito user pool, and `@aws_cognito_user_pools` with `multi_auth=True`. The router can't see the API's configuration, so a wrong `multi_auth` prints a directive AppSync doesn't enforce for that setup, or rejects; the AppSync docs don't say which. Only root fields get a directive. AppSync applies the API's default mode to the types they return, so the user pool must be the default mode: when it's an additional mode, every returned type would also need `@aws_cognito_user_pools`, which isn't printed.
+
+### Directives are added to the printed schema's lines
+
+graphql-core doesn't print applied directives, so `print_sdl` appends each directive to the line defining its `Query` or `Mutation` field. This relies on each root field being printed on one line, which holds because root field arguments have no descriptions.
 
 ### `include_router` copies resolvers once
 

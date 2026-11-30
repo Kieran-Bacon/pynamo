@@ -19,16 +19,21 @@ annotations map to GraphQL types as follows:
 
 Field and argument names go through the router's name converter; type and enum value
 names are kept as they are.
+
+A root field limited to Cognito user pool groups can be printed with the AppSync
+directive enforcing them: `@aws_auth` for APIs authorised only by a user pool, or
+`@aws_cognito_user_pools` for APIs with additional authorisation modes.
 """
 
 import datetime
 import decimal
 import enum
 import inspect
+import json
 import typing
 from collections.abc import Callable, Iterable, Mapping
 from types import UnionType
-from typing import Annotated, Any, NamedTuple, TypeAliasType
+from typing import Annotated, Any, Literal, NamedTuple, TypeAliasType
 
 import graphql
 import pydantic
@@ -60,6 +65,12 @@ from .resolvers import Operation, Resolver
 
 type NameConverter = Callable[[str], str]
 """Converts a Python field, argument or resolver name to its GraphQL name."""
+
+type GroupDirective = Literal["aws_auth", "aws_cognito_user_pools"]
+"""The AppSync directive printed on root fields limited to Cognito user pool groups."""
+
+_GROUPS = "cognito_groups"
+"""The key of a root field's extensions holding the groups it's limited to."""
 
 # AppSync defines these scalars itself and rejects schemas that declare them
 _AWS_JSON = GraphQLScalarType("AWSJSON")
@@ -428,11 +439,14 @@ def _root_field(
     except SchemaError as error:
         raise SchemaError(f"Resolver {resolver.name!r} return type: {error}") from error
 
+    # Keep the field's groups on it, sorted so the printed schema is stable
+    groups = sorted(resolver.groups) if resolver.groups is not None else None
     return GraphQLField(
         graphql.assert_output_type(return_type),
         args=graphql_arguments,
         description=resolver.description,
         deprecation_reason=resolver.deprecation_reason,
+        extensions={_GROUPS: groups},
     )
 
 
@@ -479,9 +493,66 @@ def build_schema(
     return schema
 
 
-def print_sdl(schema: GraphQLSchema) -> str:
-    """Print a schema as SDL that AppSync accepts, leaving out AppSync's own scalars."""
+def _group_directives(
+    schema: GraphQLSchema, directive: GroupDirective
+) -> dict[tuple[str, str], str]:
+    """Write the directive for each root field limited to groups.
+
+    Returns:
+        The directive's text, by root type name and field name
+    """
+    directives = {}
+    for root in (schema.query_type, schema.mutation_type):
+        if root is not None:
+            for name, field in root.fields.items():
+                groups = field.extensions.get(_GROUPS)
+                # JSON strings are valid GraphQL strings, escapes included
+                if groups:
+                    values = ", ".join(json.dumps(group) for group in groups)
+                    directives[root.name, name] = (
+                        f" @{directive}(cognito_groups: [{values}])"
+                    )
+    return directives
+
+
+def _add_directives(sdl: str, directives: Mapping[tuple[str, str], str]) -> str:
+    """Append each field's directive to the line defining the field.
+
+    Relies on graphql-core printing each field of a type on one line, indented by two
+    spaces, which holds while root field arguments have no descriptions.
+    """
+    lines = sdl.split("\n")
+    type_name = None
+    in_description = False
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        # Track which type's fields the line is among
+        if line.startswith("type "):
+            type_name = line.split()[1]
+        elif line == "}":
+            type_name = None
+        # A line of only quotes opens or closes a description over several lines
+        elif stripped == '"""':
+            in_description = not in_description
+        # Any other line inside a type, and outside a description, defines a field
+        elif type_name and not in_description and not stripped.startswith('"""'):
+            field_name = stripped.split("(", 1)[0].split(":", 1)[0]
+            lines[index] = line + directives.get((type_name, field_name), "")
+    return "\n".join(lines)
+
+
+def print_sdl(
+    schema: GraphQLSchema, group_directive: GroupDirective | None = None
+) -> str:
+    """Print a schema as SDL that AppSync accepts, leaving out AppSync's own scalars.
+
+    Args:
+        schema: The schema to print
+        group_directive: The directive printed on root fields limited to groups, or
+            None to print them without one
+    """
     blocks = graphql.print_schema(schema).split("\n\n")
-    return "\n\n".join(
-        block for block in blocks if block not in _AWS_SCALAR_DEFINITIONS
-    )
+    sdl = "\n\n".join(block for block in blocks if block not in _AWS_SCALAR_DEFINITIONS)
+    if group_directive is not None:
+        sdl = _add_directives(sdl, _group_directives(schema, group_directive))
+    return sdl

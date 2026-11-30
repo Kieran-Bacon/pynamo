@@ -3,6 +3,7 @@
 import datetime
 import decimal
 import enum
+import inspect
 import textwrap
 
 import pydantic
@@ -249,3 +250,59 @@ def test_a_query_is_required():
 
     with pytest.raises(SchemaError, match="at least one query"):
         build_schema([Resolver(update, "Mutation", "update")], to_camel)
+
+
+# Group directives
+
+
+def _group_schema():
+    """Build a schema with fields limited to groups beside open and deprecated ones."""
+
+    def ping() -> str:
+        """A description over several lines.
+
+        report: String!
+        """
+        raise NotImplementedError
+
+    def report(report_id: str) -> str:
+        raise NotImplementedError
+
+    def reset() -> bool:
+        raise NotImplementedError
+
+    return build_schema(
+        [
+            Resolver(ping, "Query", "ping", description=inspect.getdoc(ping)),
+            Resolver(report, "Query", "report", groups=frozenset({"staff", "admins"})),
+            Resolver(
+                reset,
+                "Mutation",
+                "reset",
+                deprecation_reason="Gone",
+                groups=frozenset({"admins"}),
+            ),
+        ],
+        to_camel,
+    )
+
+
+@pytest.mark.parametrize("directive", ["aws_auth", "aws_cognito_user_pools"])
+def test_group_directives_are_printed_on_their_fields(directive):
+    sdl = print_sdl(_group_schema(), directive)
+
+    assert (
+        f'report(reportId: String!): String! @{directive}(cognito_groups: ["admins", "staff"])'
+        in sdl
+    )
+    assert (
+        f'reset: Boolean! @deprecated(reason: "Gone") @{directive}(cognito_groups: ["admins"])'
+        in sdl
+    )
+    # Neither the open field nor a description line naming a limited field gains one
+    assert "  ping: String!\n" in sdl
+    assert "  report: String!\n" in sdl
+
+
+def test_group_directives_can_be_left_out():
+    assert "@aws" not in print_sdl(_group_schema())

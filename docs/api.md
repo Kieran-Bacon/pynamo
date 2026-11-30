@@ -168,9 +168,31 @@ user pool raise `NotCognitoUserError`. `groups` must be a list or other collecti
 names, not a single string, and can't be empty. See
 [examples/cognito_groups.py](../examples/cognito_groups.py) for a runnable example.
 
-The check runs in the Lambda function by default. `Router(enforce_groups=False)` turns
-it off, for APIs where AppSync enforces the groups itself. The router still records each
-field's groups.
+Groups are enforced in two places, each of which can be turned off:
+
+- **In the Lambda function** (`Router(enforce_groups=True)`): the router checks the
+  caller's groups before running the resolver.
+- **By AppSync** (`router.sdl(include_group_directives=True)`): the printed schema
+  carries the directive that makes AppSync check the groups before invoking the
+  function, so a forbidden caller never reaches the Lambda:
+
+  ```graphql
+  deleteReport(reportId: String!): Boolean! @aws_auth(cognito_groups: ["admins"])
+  ```
+
+Both are on by default. Which directive is printed depends on how the API is
+authorised. AppSync only allows `@aws_auth` on APIs authorised by a Cognito user pool
+alone; for APIs with additional authorisation modes, create the router with
+`multi_auth=True` to print `@aws_cognito_user_pools` instead. The user pool must be the
+API's default mode either way.
+
+Turning both off leaves fields open to every caller, which can help while testing an
+API without signing in:
+
+```python
+router = Router(enforce_groups=False)
+sdl = router.sdl(include_group_directives=False)
+```
 
 ## Combining routers
 

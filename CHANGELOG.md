@@ -6,7 +6,9 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
-- `groups` on `router.query()` and `router.mutation()` limits a field to members of any of the given Cognito user pool groups. The router checks the caller's groups before the resolver runs, raising the new `ForbiddenError` (also a `PermissionError`) for callers in none of them and `NotCognitoUserError` for callers not signed in with a user pool. `Router(enforce_groups=False)` turns the check off, for APIs where AppSync enforces the groups instead.
+- `groups` on `router.query()` and `router.mutation()` limits a field to members of any of the given Cognito user pool groups. The router checks the caller's groups before the resolver runs, raising the new `ForbiddenError` (also a `PermissionError`) for callers in none of them and `NotCognitoUserError` for callers not signed in with a user pool. `Router(enforce_groups=False)` turns the check off.
+
+- `router.sdl()` prints the AppSync directive enforcing each field's groups: `@aws_auth(cognito_groups: [...])`, or `@aws_cognito_user_pools(cognito_groups: [...])` for routers created with `multi_auth=True` for APIs with additional authorisation modes. `router.sdl(include_group_directives=False)` leaves the directives out, e.g. to test an API without signing in.
 
 - `examples/cognito_groups.py`, a runnable router whose fields are limited to groups.
 

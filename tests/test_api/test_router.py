@@ -335,3 +335,33 @@ def test_included_resolvers_are_checked_by_the_including_router():
 def test_invalid_groups_are_rejected(groups, message):
     with pytest.raises(SchemaError, match=message):
         Router().query(groups=groups)
+
+
+@pytest.mark.parametrize(
+    ("options", "directive"),
+    [
+        ({}, '@aws_auth(cognito_groups: ["admins", "owners"])'),
+        (
+            {"multi_auth": True},
+            '@aws_cognito_user_pools(cognito_groups: ["admins", "owners"])',
+        ),
+    ],
+)
+def test_sdl_prints_the_group_directive(options, directive):
+    router = Router(**options)
+
+    @router.query(groups=["owners", "admins"])
+    def reset() -> bool:
+        return True
+
+    assert f"reset: Boolean! {directive}" in router.sdl()
+
+
+def test_sdl_group_directives_can_be_turned_off():
+    router = Router(multi_auth=True)
+
+    @router.query(groups=["admins"])
+    def reset() -> bool:
+        return True
+
+    assert "@aws" not in router.sdl(include_group_directives=False)
