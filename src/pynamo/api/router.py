@@ -152,7 +152,7 @@ class Router:
                     func=func,
                     operation=operation,
                     name=name or self.name_converter(func.__name__),
-                    description=description or inspect.getdoc(func),
+                    description=description,
                     deprecation_reason=deprecation_reason,
                     auth=field_auth,
                 )
@@ -191,7 +191,8 @@ class Router:
 
         Args:
             name: The field's GraphQL name; defaults to the converted function name
-            description: The field's description; defaults to the function's docstring
+            description: The field's description; defaults to the summary of the
+                function's docstring, whose `Args:` describe the arguments
             deprecation_reason: Marks the field deprecated, giving the reason
             auth: The authorisation modes allowed to call the field, such as
                 `[Cognito(pools=["staff"]), Iam()]`; defaults to the router's
@@ -214,7 +215,8 @@ class Router:
 
         Args:
             name: The field's GraphQL name; defaults to the converted function name
-            description: The field's description; defaults to the function's docstring
+            description: The field's description; defaults to the summary of the
+                function's docstring, whose `Args:` describe the arguments
             deprecation_reason: Marks the field deprecated, giving the reason
             auth: The authorisation modes allowed to call the field, such as
                 `[Cognito(pools=["staff"]), Iam()]`; defaults to the router's

@@ -17,6 +17,7 @@ from typing import Any, Literal, NamedTuple
 
 from .auth import FieldAuth
 from .callers import Caller, CognitoUser, IamCaller, Request
+from .docstrings import Docstring, parse_docstring
 from .errors import SchemaError
 from .events import AppSyncEvent
 
@@ -52,7 +53,8 @@ class Resolver:
         func: The function called to resolve the field
         operation: The root type the field belongs to
         name: The field's GraphQL name
-        description: The field's description in the schema
+        description: The field's description in the schema, or None to use the
+            function's docstring summary
         deprecation_reason: Why the field is deprecated, or None if it isn't
         auth: The authorisation modes allowed to call the field, or None to use the
             router's default
@@ -148,6 +150,12 @@ class Resolver:
                 has_default=parameter.default is not inspect.Parameter.empty,
             )
         return arguments
+
+    @functools.cached_property
+    def docstring(self) -> Docstring:
+        """The function's docstring, describing the field and its arguments."""
+        docstring = parse_docstring(self.func.__doc__)
+        return docstring
 
     @functools.cached_property
     def return_annotation(self) -> Any:

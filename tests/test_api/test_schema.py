@@ -110,7 +110,11 @@ def test_docs_example():
             }
 
             type UserPage {
+              """The models returned by the request"""
               items: [User!]!
+              """
+              Pass as `start_token` to continue the query; None when there are no more
+              """
               token: AWSJSON
             }
 
@@ -348,3 +352,66 @@ def test_aws_scalars_are_left_out_of_the_printed_schema():
     sdl = print_sdl(build_schema([Resolver(at, "Query", "at")], to_camel))
 
     assert sdl == "type Query {\n  at: AWSDateTime!\n}"
+
+
+# Descriptions from docstrings
+
+
+class Base(pydantic.BaseModel):
+    """A base model.
+
+    Attributes:
+        name: The base's name
+        size: The base's size
+    """
+
+    name: str
+    size: int
+
+
+class Derived(Base):
+    """A derived model, redescribing one field.
+
+    Attributes:
+        size: The derived size
+        colour: The colour
+    """
+
+    colour: str = pydantic.Field(description="Set on the field")
+    plain: int = 0
+
+
+def test_descriptions_come_from_docstring_sections():
+    def derived(name: str, size: int = 0) -> Derived:
+        """Get a derived model.
+
+        Args:
+            name: Which one to get
+
+        Raises:
+            KeyError: If there's none
+        """
+        raise NotImplementedError
+
+    sdl = _sdl(Resolver(derived, "Query", "derived"))
+
+    assert '"""Get a derived model."""\n  derived(\n' in sdl
+    assert '"""Which one to get"""\n    name: String!\n    size: Int\n' in sdl
+    assert "Raises" not in sdl
+    assert '"""A derived model, redescribing one field."""\ntype Derived {' in sdl
+    # Inherited entries, entries a subclass replaces, and a field's own description
+    assert '"""The base\'s name"""\n  name: String!' in sdl
+    assert '"""The derived size"""\n  size: Int!' in sdl
+    assert '"""Set on the field"""\n  colour: String!' in sdl
+    assert "  plain: Int!\n}" in sdl
+
+
+def test_explicit_descriptions_win_over_docstrings():
+    def ping() -> str:
+        """From the docstring."""
+        raise NotImplementedError
+
+    sdl = _sdl(Resolver(ping, "Query", "ping", "Given explicitly"))
+
+    assert '"""Given explicitly"""' in sdl
+    assert "From the docstring" not in sdl

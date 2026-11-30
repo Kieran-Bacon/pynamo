@@ -18,7 +18,9 @@ annotations map to GraphQL types as follows:
   with a default is optional.
 
 Field and argument names go through the router's name converter; type and enum value
-names are kept as they are.
+names are kept as they are. Descriptions come from Google-style docstrings: a type's or
+field's summary, a model's `Attributes:` entries for its fields, and a resolver's
+`Args:` entries for its arguments.
 
 Root fields can be printed with the AppSync directives enforcing their authorisation
 modes. For APIs with several modes, every object type a root field reaches, through
@@ -30,7 +32,6 @@ import dataclasses
 import datetime
 import decimal
 import enum
-import inspect
 import typing
 from collections.abc import Callable, Iterable, Mapping
 from types import UnionType
@@ -71,6 +72,7 @@ from graphql.language import (
 from ..models import Page
 from ..types import UUID4, Id
 from .auth import AuthDirective, FieldAuth
+from .docstrings import parse_docstring
 from .errors import SchemaError
 from .resolvers import Operation, Resolver
 
@@ -124,10 +126,22 @@ class ModelField(NamedTuple):
 
 
 def _description(doc: str | None) -> str | None:
-    """Clean a docstring's indentation for use as a description, keeping None as None."""
-    if doc is None:
-        return None
-    return inspect.cleandoc(doc)
+    """Get a docstring's summary, its prose before any section, as a description."""
+    docstring = parse_docstring(doc)
+    return docstring.summary
+
+
+def _documented_attributes(model: type[pydantic.BaseModel]) -> dict[str, str]:
+    """Get the `Attributes:` entries of a model's docstring and its bases', by name.
+
+    A subclass's entry replaces its base's, so fields can be redescribed.
+    """
+    attributes: dict[str, str] = {}
+    for cls in reversed(model.__mro__):
+        if issubclass(cls, pydantic.BaseModel) and cls is not pydantic.BaseModel:
+            # Only the class's own docstring, as `__doc__` is inherited
+            attributes |= parse_docstring(vars(cls).get("__doc__")).attributes
+    return attributes
 
 
 class Unwrapped(NamedTuple):
@@ -239,8 +253,10 @@ def model_fields(
                 f"{model.__name__} has an annotation that can't be resolved: {error}"
             ) from error
 
+    # A field's own description wins over its docstring entry
+    attributes = _documented_attributes(model)
     fields = {
-        name: ModelField(info.annotation, info.description)
+        name: ModelField(info.annotation, info.description or attributes.get(name))
         for name, info in model.model_fields.items()
     }
     if not input:
@@ -447,7 +463,8 @@ def _root_field(
                 f"Resolver {resolver.name!r} argument {python_name!r}: {error}"
             ) from error
         graphql_arguments[names[python_name]] = GraphQLArgument(
-            graphql.assert_input_type(argument_type)
+            graphql.assert_input_type(argument_type),
+            description=resolver.docstring.args.get(python_name),
         )
 
     try:
@@ -459,7 +476,7 @@ def _root_field(
     return GraphQLField(
         graphql.assert_output_type(return_type),
         args=graphql_arguments,
-        description=resolver.description,
+        description=resolver.description or resolver.docstring.summary,
         deprecation_reason=resolver.deprecation_reason,
         extensions={_AUTH: resolver.auth or default_auth},
     )
