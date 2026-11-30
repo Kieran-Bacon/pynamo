@@ -16,15 +16,20 @@ resolver; the GraphQL query isn't parsed or executed again. `sdl()` prints the s
 to deploy the AppSync API with.
 """
 
+import dataclasses
 import inspect
 import logging
+from collections.abc import Collection, Mapping
 from types import FunctionType
 from typing import Any, Protocol
 
 from graphql import GraphQLSchema
 from pydantic.alias_generators import to_camel
 
+from .auth import AuthMode, FieldAuth
+from .callers import Request
 from .codec import decode_arguments, encode_result
+from .cognito import UserPools
 from .errors import ResolverNotFoundError, SchemaError
 from .events import AppSyncEvent
 from .resolvers import Operation, Resolver
@@ -47,21 +52,58 @@ class Router:
     Attributes:
         name_converter: Converts Python names to GraphQL field, argument and resolver
             names
+        user_pools: The Cognito user pools the API accepts, by name
+        default_auth: The authorisation modes of resolvers that don't list their own,
+            or None
+        enforce_auth: Whether the caller is checked against a resolver's authorisation
+            modes before it runs
+        multi_auth: Whether the API has authorisation modes besides its Cognito user
+            pool, which changes the directives printed
         _resolvers: Each resolver, by its root type and GraphQL name
         _schema: The schema built from the resolvers, until another is registered
+        _pools_checked: Whether the pool names the resolvers use have been checked since
+            the last resolver was added
     """
 
-    def __init__(self, *, name_converter: NameConverter | None = to_camel) -> None:
+    def __init__(
+        self,
+        *,
+        name_converter: NameConverter | None = to_camel,
+        user_pools: Mapping[str, str] | None = None,
+        default_auth: Collection[AuthMode] | None = None,
+        enforce_auth: bool = True,
+        multi_auth: bool = False,
+    ) -> None:
         """Create a router.
 
         Args:
             name_converter: Converts Python names to GraphQL names; camelCase by
                 default, or None to keep Python names
+            user_pools: Each Cognito user pool's ID, by the name `Cognito(pools=...)`
+                refers to it by, e.g. `{"staff": "eu-west-2_AbC"}`. Only the router
+                handling events needs it
+            default_auth: The authorisation modes of resolvers that don't list their
+                own. Routers included in this one pass their resolvers this default
+                unless they have their own
+            enforce_auth: Whether to check the caller against a resolver's authorisation
+                modes before running it
+            multi_auth: Whether the API has authorisation modes besides its Cognito
+                user pool, which must be the default mode. Directives are then printed
+                for every mode, rather than only `@aws_auth` for groups
+
+        Raises:
+            SchemaError: If `default_auth` is empty or holds something other than modes
+            ValueError: If two user pool names share an ID
         """
         # `str` returns a string unchanged, so it keeps the Python names
         self.name_converter: NameConverter = name_converter or str
+        self.user_pools = UserPools(user_pools)
+        self.default_auth = FieldAuth.of(default_auth)
+        self.enforce_auth = enforce_auth
+        self.multi_auth = multi_auth
         self._resolvers: dict[tuple[str, str], Resolver] = {}
         self._schema: GraphQLSchema | None = None
+        self._pools_checked = False
 
     def _add(self, resolver: Resolver) -> None:
         """Add a resolver, dropping the cached schema.
@@ -77,6 +119,7 @@ class Router:
             )
         self._resolvers[key] = resolver
         self._schema = None
+        self._pools_checked = False
         log.debug("Registered resolver %s.%s", resolver.operation, resolver.name)
 
     def _register(
@@ -85,8 +128,14 @@ class Router:
         name: str | None,
         description: str | None,
         deprecation_reason: str | None,
+        auth: Collection[AuthMode] | None,
     ) -> _Decorator:
-        """Create a decorator registering a function as a field of `operation`."""
+        """Create a decorator registering a function as a field of `operation`.
+
+        Raises:
+            SchemaError: If `auth` is empty or holds something other than modes
+        """
+        field_auth = FieldAuth.of(auth)
 
         def register[F: FunctionType](func: F) -> F:
             """Register `func` as a resolver and return it unchanged.
@@ -103,13 +152,32 @@ class Router:
                     func=func,
                     operation=operation,
                     name=name or self.name_converter(func.__name__),
-                    description=description or inspect.getdoc(func),
+                    description=description,
                     deprecation_reason=deprecation_reason,
+                    auth=field_auth,
                 )
             )
             return func
 
         return register
+
+    def _check_pools(self) -> None:
+        """Check every user pool the resolvers name is one of the router's pools.
+
+        Raises:
+            SchemaError: If a resolver names a pool missing from `user_pools`
+        """
+        for resolver in self._resolvers.values():
+            auth = resolver.auth or self.default_auth
+            unknown = (
+                sorted(auth.pool_names - self.user_pools.ids.keys()) if auth else []
+            )
+            if unknown:
+                raise SchemaError(
+                    f"Resolver {resolver.name!r} names user pools the router has no ID "
+                    f"for: {', '.join(unknown)}"
+                )
+        self._pools_checked = True
 
     def query(
         self,
@@ -117,15 +185,23 @@ class Router:
         *,
         description: str | None = None,
         deprecation_reason: str | None = None,
+        auth: Collection[AuthMode] | None = None,
     ) -> _Decorator:
         """Register a function as a field of `Query`.
 
         Args:
             name: The field's GraphQL name; defaults to the converted function name
-            description: The field's description; defaults to the function's docstring
+            description: The field's description; defaults to the summary of the
+                function's docstring, whose `Args:` describe the arguments
             deprecation_reason: Marks the field deprecated, giving the reason
+            auth: The authorisation modes allowed to call the field, such as
+                `[Cognito(pools=["staff"]), Iam()]`; defaults to the router's
+                `default_auth`
+
+        Raises:
+            SchemaError: If `auth` is empty or holds something other than modes
         """
-        return self._register("Query", name, description, deprecation_reason)
+        return self._register("Query", name, description, deprecation_reason, auth)
 
     def mutation(
         self,
@@ -133,21 +209,30 @@ class Router:
         *,
         description: str | None = None,
         deprecation_reason: str | None = None,
+        auth: Collection[AuthMode] | None = None,
     ) -> _Decorator:
         """Register a function as a field of `Mutation`.
 
         Args:
             name: The field's GraphQL name; defaults to the converted function name
-            description: The field's description; defaults to the function's docstring
+            description: The field's description; defaults to the summary of the
+                function's docstring, whose `Args:` describe the arguments
             deprecation_reason: Marks the field deprecated, giving the reason
+            auth: The authorisation modes allowed to call the field, such as
+                `[Cognito(pools=["staff"]), Iam()]`; defaults to the router's
+                `default_auth`
+
+        Raises:
+            SchemaError: If `auth` is empty or holds something other than modes
         """
-        return self._register("Mutation", name, description, deprecation_reason)
+        return self._register("Mutation", name, description, deprecation_reason, auth)
 
     def include_router(self, router: Router) -> None:
         """Add another router's resolvers to this one.
 
         The resolvers are copied, so ones registered on `router` afterwards aren't
-        included.
+        included. Resolvers without their own authorisation modes take `router`'s
+        `default_auth` if it has one, and otherwise this router's.
 
         Raises:
             SchemaError: If the routers convert names differently, or a resolver's
@@ -157,27 +242,53 @@ class Router:
         if router.name_converter is not self.name_converter:
             raise SchemaError("Included routers must use the same name converter")
         for resolver in router._resolvers.values():
+            # The nearest router's default wins, so fix the included router's on now
+            if resolver.auth is None and router.default_auth is not None:
+                resolver = dataclasses.replace(resolver, auth=router.default_auth)
             self._add(resolver)
 
     def schema(self) -> GraphQLSchema:
         """Build the GraphQL schema of the registered resolvers, reusing it until changed.
 
         Raises:
-            SchemaError: If a resolver can't be represented in the schema
+            SchemaError: If a resolver can't be represented in the schema, or names a
+                user pool the router has no ID for
         """
         if self._schema is None:
             log.debug("Building the schema from %s resolvers", len(self._resolvers))
-            self._schema = build_schema(self._resolvers.values(), self.name_converter)
+            self._check_pools()
+            self._schema = build_schema(
+                self._resolvers.values(), self.name_converter, self.default_auth
+            )
         return self._schema
 
-    def sdl(self) -> str:
+    def sdl(self, include_auth_directives: bool = True) -> str:
         """Print the schema as SDL to deploy the AppSync API with.
+
+        Args:
+            include_auth_directives: Whether fields carry the AppSync directives
+                enforcing their authorisation modes; leave them out to deploy an API
+                open to every caller of its default mode, e.g. for testing
 
         Raises:
             SchemaError: If a resolver can't be represented in the schema
         """
         schema = self.schema()
-        return print_sdl(schema)
+        multi_auth = self.multi_auth if include_auth_directives else None
+        return print_sdl(schema, multi_auth)
+
+    def resolver_manifest(self) -> list[dict[str, str]]:
+        """List the root fields the Lambda function must be attached to as a resolver.
+
+        Returns:
+            A `{"type": ..., "field": ...}` entry per resolver, with GraphQL names,
+            sorted by type and then field so the list is stable
+        """
+        manifest = [
+            {"type": operation, "field": name}
+            for operation, name in sorted(self._resolvers)
+        ]
+        return manifest
 
     def __call__(self, event: AppSyncEvent, context: object = None) -> Any:
         """Resolve an AppSync event; usable as the Lambda handler.
@@ -192,8 +303,15 @@ class Router:
         Raises:
             ResolverNotFoundError: If no resolver is registered for the event's field
             ArgumentError: If the event's arguments don't match the resolver
-            NotCognitoUserError: If the resolver asks for a `CognitoUser`, but the
-                caller isn't signed in with a Cognito user pool
+            ForbiddenError: If the caller isn't allowed by any of the resolver's
+                authorisation modes, and the router enforces them
+            UserPoolNotAllowedError: If the caller is a user of a pool the resolver
+                doesn't allow, and the router enforces authorisation
+            NotCognitoUserError: If the resolver asks for a `CognitoUser`, and the
+                caller isn't one; likewise `NotIamCallerError` and
+                `UnsupportedCallerError` for `IamCaller` and `Caller`
+            SchemaError: On the first event, if a resolver names a user pool the router
+                has no ID for
         """
         info = event["info"]
         log.info("Resolving %s.%s", info["parentTypeName"], info["fieldName"])
@@ -203,13 +321,22 @@ class Router:
                 f"No resolver is registered for "
                 f"{info['parentTypeName']}.{info['fieldName']}"
             )
+        # A misnamed pool would lock its users out, so fail clearly instead
+        if not self._pools_checked:
+            self._check_pools()
+
+        # Refuse callers the resolver doesn't allow before doing any work
+        request = Request(event, self.user_pools)
+        auth = resolver.auth or self.default_auth
+        if self.enforce_auth and auth is not None:
+            auth.check(request.caller, f"{resolver.operation}.{resolver.name}")
 
         kwargs = decode_arguments(
             resolver, event.get("arguments") or {}, self.name_converter
         )
-        # Add the parameters built from the event, such as the event or Cognito user
+        # Add the parameters built from the request, such as the event or the caller
         for name, build in resolver.injected.items():
-            kwargs[name] = build(event)
+            kwargs[name] = build(request)
 
         result = resolver.func(**kwargs)
         return encode_result(

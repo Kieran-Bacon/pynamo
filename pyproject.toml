@@ -1,8 +1,8 @@
 [project]
 name = "aws-pynamo"
-version = "0.1.0b5"
+version = "0.1.0b6"
 description = "Event-driven applications on DynamoDB and AWS AppSync, built from pydantic models."
-readme = "docs/README.md"
+readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.14"
@@ -18,10 +18,19 @@ dependencies = [
     "pydantic>=2.14.3",
 ]
 
+[project.urls]
+Documentation = "https://aws-pynamo.readthedocs.io"
+Repository = "https://github.com/Kieran-Bacon/pynamo"
+Changelog = "https://aws-pynamo.readthedocs.io/en/latest/changelog/"
+
 [project.optional-dependencies]
 graphql = [
     "graphql-core>=3.3.2",
 ]
+
+# Generates schema.graphql and resolvers.json from a router; needs the graphql extra
+[project.scripts]
+pynamo-appsync = "pynamo.api.generate:main"
 
 # Build with hatchling, shipping only the pynamo package (not the stray root __init__.py)
 [build-system]
@@ -32,12 +41,16 @@ build-backend = "hatchling.build"
 packages = ["src/pynamo"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src/pynamo", "docs/README.md", "LICENSE"]
+include = ["src/pynamo", "README.md", "LICENSE"]
 
 [dependency-groups]
 dev = [
     "pytest>=9.0.0",
     "pytest-cov>=7.1.0",
+]
+docs = [
+    "mkdocs-material>=9.8.2",
+    "mkdocstrings[python]>=1.0.8",
 ]
 
 [tool.pytest.ini_options]

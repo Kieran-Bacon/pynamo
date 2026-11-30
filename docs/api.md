@@ -48,8 +48,11 @@ type Mutation {
 Each decorator takes:
 
 - `name`: the field's name, by default the function's name converted to camelCase.
-- `description`: by default the function's docstring.
+- `description`: by default the summary of the function's docstring (see
+  [Descriptions](#descriptions)).
 - `deprecation_reason`: marks the field deprecated.
+- `auth`: the authorisation modes allowed to call the field (see
+  [Authorisation](#authorisation)).
 
 Decorators return the function unchanged, so it can still be called directly, e.g. in
 tests. Resolvers must be plain functions; `async def` functions are rejected.
@@ -110,6 +113,56 @@ An argument is optional if its parameter has a default or accepts `None`:
 - Given as `null`, it's `None` if the parameter accepts `None`, and otherwise takes the
   default.
 
+## Descriptions
+
+Descriptions in the schema come from Google-style docstrings. A model's or resolver's
+summary, its prose before any section, describes the type or field. A model's
+`Attributes:` entries describe its fields, including entries in its base classes'
+docstrings, and a resolver's `Args:` entries describe its arguments. Other sections,
+such as `Returns:` and `Raises:`, are left out.
+
+```python
+class Site(BaseModel):
+    """A site, holding equipment.
+
+    Attributes:
+        name: The site's name, as shown to clients
+    """
+
+    name: str
+
+
+@router.query()
+def get_site(site_id: str) -> Site:
+    """Get a site.
+
+    Args:
+        site_id: The site's ID
+
+    Raises:
+        KeyError: If there's no such site
+    """
+```
+
+```graphql
+type Query {
+  """Get a site."""
+  getSite(
+    """The site's ID"""
+    siteId: String!
+  ): Site!
+}
+
+"""A site, holding equipment."""
+type Site {
+  """The site's name, as shown to clients"""
+  name: String!
+}
+```
+
+A field's own `pydantic.Field(description=...)` wins over its `Attributes:` entry, and a
+decorator's `description` over the resolver's summary.
+
 ## The event
 
 A parameter annotated `AppSyncEvent` is passed the event AppSync sent, rather than
@@ -124,13 +177,33 @@ def me(event: AppSyncEvent) -> User:
     return User.get({"user_id": identity["sub"]})
 ```
 
-## The Cognito user
+## Callers
 
-For APIs authorised by a Cognito user pool, a parameter annotated `CognitoUser` is passed
-the caller, built from the event's identity, instead of the whole event. It has the
-user's `sub`, `username`, `groups` and token `claims`, and the `user_pool_id` and
-`region` of their pool. A resolver may ask for both the event and the user. Callers not
-signed in with a user pool, such as API key or IAM callers, raise `NotCognitoUserError`.
+A parameter annotated with one of these types is passed the caller, built from the
+event's identity, rather than being an argument:
+
+| Annotation | Passed | Otherwise raises |
+|---|---|---|
+| `CognitoUser` | A user signed in with a Cognito user pool | `NotCognitoUserError` |
+| `IamCaller` | A caller signing requests with AWS IAM, such as a backend service | `NotIamCallerError` |
+| `Caller` | Either of them; check which with `isinstance` | `UnsupportedCallerError` |
+
+A `CognitoUser` has the user's `sub`, `username`, `groups` and token `claims`, the
+`user_pool_id` and `region` of their pool, and the pool's `pool` name if the router was
+given it in `user_pools` (see [Authorisation](#authorisation)). An `IamCaller` has the
+`account_id`, `user_arn`, `username` and `source_ip` of the request, and the Cognito
+identity pool details if its credentials came from one. A resolver may ask for the
+event and a caller together.
+
+```python
+@router.query()
+def whoami(caller: Caller) -> str:
+    if isinstance(caller, CognitoUser):
+        return f"{caller.username} of the {caller.pool} pool"
+    return caller.user_arn
+```
+
+### Devices
 
 ```python
 @router.mutation()
@@ -149,11 +222,111 @@ tracking must be turned on for the user pool, and the Lambda function needs the
 `cognito-idp:AdminListDevices`, `cognito-idp:AdminForgetDevice` and
 `cognito-idp:AdminUpdateDeviceStatus` permissions on it.
 
+## Authorisation
+
+Each field lists the authorisation modes allowed to call it with `auth`, any one of
+which is enough:
+
+- `Cognito(pools=..., groups=...)` allows users of the named user pools, or of every
+  pool if none are named. If it names groups, the user must be in at least one of them.
+- `Iam()` allows callers signing their requests with AWS IAM.
+
+Pools are named in the router's `user_pools`, which maps each name to the pool's ID. The
+app reads the IDs from its configuration; only the router used as the Lambda handler
+needs them.
+
+```python
+router = Router(
+    user_pools={
+        "staff": os.environ["STAFF_USER_POOL_ID"],
+        "client": os.environ["CLIENT_USER_POOL_ID"],
+    },
+    multi_auth=True,
+)
+
+
+@router.query(auth=[
+    Cognito(pools=["staff"]),
+    Cognito(pools=["client"], groups=["Owner"]),
+    Iam(),
+])
+def get_site(site_id: str) -> Site: ...
+```
+
+Here any staff user may call `getSite`, but only client users in the `Owner` group, and
+backend services over IAM. See [examples/auth.py](https://github.com/Kieran-Bacon/pynamo/blob/develop/examples/auth.py) for a runnable
+example.
+
+### Default modes
+
+A field without `auth` takes its router's `default_auth`. Routers included in another
+pass their `default_auth` to their fields that don't list their own, and fields of
+routers without one take the including router's. This lets an API's fields be split by
+who calls them:
+
+```python
+staff = Router(default_auth=[Cognito(pools=["staff"])])
+client = Router(default_auth=[Cognito(pools=["client"], groups=["Owner"])])
+
+router = Router(user_pools={...}, multi_auth=True)
+router.include_router(staff)
+router.include_router(client)
+```
+
+### Checks in the Lambda function
+
+Before decoding the arguments, the router checks the caller against the field's modes:
+
+- A user of a pool no `Cognito` mode allows raises `UserPoolNotAllowedError`. AppSync's
+  group directives match group names in any user pool, so this check is what stops a
+  client `Owner` calling a field meant for staff `Owner`s.
+- Any other caller the modes don't allow raises `ForbiddenError`, which
+  `UserPoolNotAllowedError` is a kind of.
+
+`Router(enforce_auth=False)` turns the checks off.
+
+### Directives in the schema
+
+`router.sdl()` prints the AppSync directive for each mode on each field, so AppSync
+refuses callers of other modes and groups before invoking the function:
+
+```graphql
+getSite(siteId: String!): Site! @aws_cognito_user_pools @aws_iam
+```
+
+AppSync can't limit groups per pool, so a field's `cognito_groups` are those of all its
+`Cognito` modes together, and are only printed when every one of them names groups.
+
+Create the router with `multi_auth=True` when the API has authorisation modes besides
+its Cognito user pool, which must be the default mode. Then:
+
+- Every field's directives are written out in full, including the default mode's, so
+  no field relies on AppSync's fallback to the default mode. A field without `auth` or a
+  `default_auth` raises `SchemaError` when the schema is built.
+- Every object type a field returns, directly, in a list or nested in other types, is
+  printed with the directives of every mode that can reach it. Groups aren't repeated
+  on types, as the field's own directive already limits who reaches them.
+
+```graphql
+type Site @aws_cognito_user_pools @aws_iam {
+  ...
+}
+```
+
+Without `multi_auth`, the API is taken to be authorised by a Cognito user pool alone.
+Only fields limited to groups get a directive, `@aws_auth(cognito_groups: [...])`, and
+`Iam` raises `SchemaError`.
+
+`router.sdl(include_auth_directives=False)` prints no directives. Together with
+`enforce_auth=False`, this leaves every field open to callers of the default mode, which
+can help while testing an API.
+
 ## Combining routers
 
 Routers can be split across modules and combined with `include_router`, which copies
 the other router's resolvers. Names must not clash, and both routers must use the same
-name converter.
+name converter. Fields without their own `auth` take the included router's
+`default_auth`, or this router's if it has none.
 
 ```python
 router = Router()
@@ -180,16 +353,44 @@ Each event is dispatched straight to the resolver for its field; the GraphQL que
 isn't parsed again. Only `Query` and `Mutation` fields are resolved: other fields are
 read from what those resolvers return.
 
+### Generating the deployment files
+
+`router.resolver_manifest()` lists the fields to attach the Lambda function to, as
+`{"type": "Query", "field": "getSite"}` entries sorted by type and field. The
+`pynamo-appsync` command, also run as `python -m pynamo.api.generate`, writes it and
+the schema into a directory, for tools such as Terraform to deploy:
+
+```
+pynamo-appsync appsync_api.app:router --out infra/appsync
+```
+
+This writes `schema.graphql` and `resolvers.json`. The router is imported from the
+working directory by its `module:attribute` path, so the module must import without
+the API's runtime configuration; only user pool names, not IDs, matter to the schema.
+
+In CI, `--check` writes nothing and exits with status 1 if either file is out of date,
+naming each one. The files are generated the same way on every run, end with a newline
+and are compared ignoring line endings, so only a real change fails the check.
+`--no-auth-directives` leaves the directives out, as `sdl(include_auth_directives=False)`
+does. A router that can't be imported or published exits with status 2.
+
 ## Errors
 
 - `SchemaError`: a resolver can't be published, e.g. an unsupported type or a missing
   return annotation. Raised when registering or building the schema.
 - `ResolverNotFoundError`: an event names a field with no resolver.
 - `ArgumentError`: an event's arguments are missing or invalid.
-- `NotCognitoUserError`: a resolver asks for a `CognitoUser`, but the caller isn't
-  signed in with a Cognito user pool. It's also a `PermissionError`.
+- `ForbiddenError`: the caller isn't allowed by any of the field's authorisation modes.
+- `UserPoolNotAllowedError`: a `ForbiddenError` for a Cognito user whose pool the field
+  doesn't allow.
+- `NotCognitoUserError`, `NotIamCallerError` and `UnsupportedCallerError`: a resolver
+  asks for a `CognitoUser`, `IamCaller` or `Caller`, and the caller isn't one.
 
-Exceptions raised by resolvers aren't caught. AppSync reports any exception to the
-client with its class name as the `errorType`.
+The authorisation and caller errors are also `PermissionError`s.
+
+Exceptions raised by resolvers, or by the router's checks, aren't caught. The Lambda
+runtime reports them with the exception's class name as the `errorType` and its message
+as the `errorMessage`, and AppSync passes both to the client. Subclass `GraphQLApiError`
+for the app's own errors, so their names describe the failure.
 
 See [Considerations](CONSIDERATIONS.md) for the limitations to be aware of.

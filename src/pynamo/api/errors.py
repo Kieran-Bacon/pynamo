@@ -31,3 +31,22 @@ class NotCognitoUserError(GraphQLApiError, PermissionError):
     Raised for callers authorised by an API key, IAM, OpenID Connect or a Lambda
     authoriser, which have no user pool user to build.
     """
+
+
+class NotIamCallerError(GraphQLApiError, PermissionError):
+    """A resolver asked for an `IamCaller`, but the caller isn't authorised by IAM."""
+
+
+class UnsupportedCallerError(GraphQLApiError, PermissionError):
+    """A resolver asked for a `Caller`, but the caller is neither Cognito nor IAM.
+
+    Raised for callers authorised by an API key, OpenID Connect or a Lambda authoriser.
+    """
+
+
+class ForbiddenError(GraphQLApiError, PermissionError):
+    """The caller isn't allowed to use a field by any of its authorisation modes."""
+
+
+class UserPoolNotAllowedError(ForbiddenError):
+    """The caller is a Cognito user, but from a user pool the field doesn't allow."""

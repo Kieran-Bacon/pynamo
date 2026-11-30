@@ -9,7 +9,8 @@ import pydantic
 import pytest
 from pydantic.alias_generators import to_camel
 
-from pynamo.api import AppSyncEvent, SchemaError
+from pynamo.api import AppSyncEvent, Cognito, Iam, SchemaError
+from pynamo.api.auth import FieldAuth
 from pynamo.api.resolvers import Resolver
 from pynamo.api.schema import build_schema, print_sdl
 from pynamo.models import DynamoModel, Page, single_table_indexes
@@ -94,11 +95,9 @@ def test_docs_example():
 
             type User {
               userId: String!
-
               """Display name"""
               name: String!
               age: Int!
-
               """The user's posts."""
               posts: [Post!]!
             }
@@ -111,7 +110,11 @@ def test_docs_example():
             }
 
             type UserPage {
+              """The models returned by the request"""
               items: [User!]!
+              """
+              Pass as `start_token` to continue the query; None when there are no more
+              """
               token: AWSJSON
             }
 
@@ -249,3 +252,166 @@ def test_a_query_is_required():
 
     with pytest.raises(SchemaError, match="at least one query"):
         build_schema([Resolver(update, "Mutation", "update")], to_camel)
+
+
+# Authorisation directives
+
+
+class Site(pydantic.BaseModel):
+    """A site, holding equipment."""
+
+    name: str
+    equipment: list[Equipment]
+
+
+class Equipment(pydantic.BaseModel):
+    """Equipment at a site, which may hold more equipment."""
+
+    serial: str
+    parts: list[Equipment] = []
+    owner: Owner | None = None
+
+
+class Owner(pydantic.BaseModel):
+    """Who owns some equipment."""
+
+    name: str
+
+
+class SiteFilter(pydantic.BaseModel):
+    """Which sites to list."""
+
+    name: str
+
+
+def _auth_schema():
+    """Build a schema whose fields reach the same types by different modes."""
+
+    def sites(where: SiteFilter) -> list[Site]:
+        raise NotImplementedError
+
+    def owner() -> Owner:
+        raise NotImplementedError
+
+    staff = FieldAuth((Cognito(pools=["staff"], groups=["Owner"]),))
+    service = FieldAuth((Iam(),))
+    return build_schema(
+        [
+            Resolver(sites, "Query", "sites", auth=staff),
+            Resolver(owner, "Query", "owner", auth=service),
+        ],
+        to_camel,
+    )
+
+
+def test_types_get_every_mode_reaching_them():
+    sdl = print_sdl(_auth_schema(), multi_auth=True)
+
+    # Reached through a list, a nested list and an optional field, by staff only
+    assert "type Site @aws_cognito_user_pools {" in sdl
+    assert "type Equipment @aws_cognito_user_pools {" in sdl
+    # Also returned directly to IAM callers
+    assert "type Owner @aws_cognito_user_pools @aws_iam {" in sdl
+    # Input types and the root types get no directives
+    assert "input SiteFilterInput {" in sdl
+    assert "type Query {" in sdl
+
+
+def test_fields_keep_their_groups():
+    sdl = print_sdl(_auth_schema(), multi_auth=True)
+
+    assert (
+        'sites(where: SiteFilterInput!): [Site!]! @aws_cognito_user_pools(cognito_groups: ["Owner"])'
+        in sdl
+    )
+    assert "owner: Owner! @aws_iam" in sdl
+
+
+def test_types_get_no_directives_for_a_user_pool_alone():
+    def sites() -> list[Site]:
+        raise NotImplementedError
+
+    auth = FieldAuth((Cognito(groups=["Owner"]),))
+    sdl = print_sdl(
+        build_schema([Resolver(sites, "Query", "sites", auth=auth)], to_camel),
+        multi_auth=False,
+    )
+
+    assert 'sites: [Site!]! @aws_auth(cognito_groups: ["Owner"])' in sdl
+    assert "type Site {" in sdl
+
+
+def test_directives_can_be_left_out():
+    assert "@aws" not in print_sdl(_auth_schema())
+
+
+def test_aws_scalars_are_left_out_of_the_printed_schema():
+    def at() -> datetime.datetime:
+        raise NotImplementedError
+
+    sdl = print_sdl(build_schema([Resolver(at, "Query", "at")], to_camel))
+
+    assert sdl == "type Query {\n  at: AWSDateTime!\n}"
+
+
+# Descriptions from docstrings
+
+
+class Base(pydantic.BaseModel):
+    """A base model.
+
+    Attributes:
+        name: The base's name
+        size: The base's size
+    """
+
+    name: str
+    size: int
+
+
+class Derived(Base):
+    """A derived model, redescribing one field.
+
+    Attributes:
+        size: The derived size
+        colour: The colour
+    """
+
+    colour: str = pydantic.Field(description="Set on the field")
+    plain: int = 0
+
+
+def test_descriptions_come_from_docstring_sections():
+    def derived(name: str, size: int = 0) -> Derived:
+        """Get a derived model.
+
+        Args:
+            name: Which one to get
+
+        Raises:
+            KeyError: If there's none
+        """
+        raise NotImplementedError
+
+    sdl = _sdl(Resolver(derived, "Query", "derived"))
+
+    assert '"""Get a derived model."""\n  derived(\n' in sdl
+    assert '"""Which one to get"""\n    name: String!\n    size: Int\n' in sdl
+    assert "Raises" not in sdl
+    assert '"""A derived model, redescribing one field."""\ntype Derived {' in sdl
+    # Inherited entries, entries a subclass replaces, and a field's own description
+    assert '"""The base\'s name"""\n  name: String!' in sdl
+    assert '"""The derived size"""\n  size: Int!' in sdl
+    assert '"""Set on the field"""\n  colour: String!' in sdl
+    assert "  plain: Int!\n}" in sdl
+
+
+def test_explicit_descriptions_win_over_docstrings():
+    def ping() -> str:
+        """From the docstring."""
+        raise NotImplementedError
+
+    sdl = _sdl(Resolver(ping, "Query", "ping", "Given explicitly"))
+
+    assert '"""Given explicitly"""' in sdl
+    assert "From the docstring" not in sdl

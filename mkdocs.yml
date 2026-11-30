@@ -1,0 +1,72 @@
+# MkDocs site built by Read the Docs (see .readthedocs.yaml)
+site_name: pynamo
+site_description: Event-driven applications on DynamoDB and AWS AppSync, built from pydantic models.
+site_url: https://aws-pynamo.readthedocs.io/en/latest/
+repo_url: https://github.com/Kieran-Bacon/pynamo
+repo_name: Kieran-Bacon/pynamo
+edit_uri: edit/develop/docs/
+docs_dir: docs
+
+theme:
+  name: material
+  features:
+    - content.code.copy
+    - navigation.sections
+    - navigation.top
+    - search.highlight
+  palette:
+    # Follow the reader's system preference, with a toggle between light and dark
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+
+markdown_extensions:
+  - admonition
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.superfences
+  # Lets index.md and changelog.md include the top-level README and CHANGELOG
+  - pymdownx.snippets:
+      check_paths: true
+
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          # Read the package statically from src/, without importing it
+          paths: [src]
+          options:
+            docstring_style: google
+            show_source: false
+            show_root_heading: true
+            show_root_full_path: true
+            members_order: source
+            # Document constructors on their class, and hide private and pydantic hooks
+            merge_init_into_class: true
+            filters: ["!^_[^_]", "!^__pydantic", "!^__post_init__$", "!^__str__$"]
+            show_signature_annotations: true
+            separate_signature: true
+
+nav:
+  - Home: index.md
+  - Guides:
+      - Models: models.md
+      - GraphQL API: api.md
+      - Streams: streams.md
+      - Types: types.md
+  - Considerations: CONSIDERATIONS.md
+  - API reference:
+      - pynamo.models: reference/models.md
+      - pynamo.api: reference/api.md
+      - pynamo.streams: reference/streams.md
+      - pynamo.types: reference/types.md
+  - Changelog: changelog.md

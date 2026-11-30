@@ -2,6 +2,32 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.1.0b6] - 2026-11-30
+
+### Added
+
+- Documentation published on Read the Docs at https://aws-pynamo.readthedocs.io, built with MkDocs from the guides in `docs/`, with an API reference generated from the docstrings. The README now lives at the top of the repository.
+
+- Authorisation modes on fields: `auth=[Cognito(pools=..., groups=...), Iam()]` on `router.query()` and `router.mutation()` lists who may call a field, any one mode being enough. `Router(user_pools={"staff": "<pool id>", ...})` names the API's Cognito user pools for `Cognito(pools=...)`, and `Router(default_auth=...)` applies to fields without their own `auth`. An included router passes its `default_auth` to its fields without their own, falling back to the including router's.
+
+- The router checks the caller against a field's modes before the resolver runs, including the caller's user pool, which AppSync's group directives can't tell apart. A user of a pool the field doesn't allow raises the new `UserPoolNotAllowedError`, and other refused callers the new `ForbiddenError`, both `PermissionError`s. `Router(enforce_auth=False)` turns the check off.
+
+- `router.sdl()` prints each field's AppSync directives: `@aws_cognito_user_pools` (with `cognito_groups` when every `Cognito` mode names groups) and `@aws_iam`, for routers created with `multi_auth=True`. Every object type a field reaches, through nested models and lists, gets the directives of every mode reaching it. Without `multi_auth`, fields limited to groups get `@aws_auth(cognito_groups: [...])`. `router.sdl(include_auth_directives=False)` leaves the directives out, e.g. to test an API.
+
+- `IamCaller` and `Caller` (a `CognitoUser` or `IamCaller`) can be passed to resolvers like `CognitoUser`, raising the new `NotIamCallerError` and `UnsupportedCallerError` for other callers. `CognitoUser.pool` is the name the router gives the user's pool.
+
+- `router.resolver_manifest()` lists the root fields to attach the Lambda function to, as `{"type", "field"}` entries sorted by type and field.
+
+- `pynamo-appsync`, also run as `python -m pynamo.api.generate`, writes `schema.graphql` and `resolvers.json` from a router given as `module:attribute`. `--check` exits with status 1 if either file is out of date, for CI, ignoring line endings.
+
+- `examples/auth.py`, a runnable API with two user pools and IAM.
+
+### Changed
+
+- Descriptions come from Google-style docstrings: a type's or field's description is its docstring's prose before any section, rather than the whole docstring. A model's `Attributes:` entries, including its base classes', describe its fields, and a resolver's `Args:` entries its arguments.
+
+- The schema is printed from graphql-core's syntax tree, so there's no blank line before a described field.
+
 ## [0.1.0b5] - 2026-11-30
 
 ### Added

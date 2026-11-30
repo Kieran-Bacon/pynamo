@@ -1,10 +1,12 @@
 # pynamo
 
+[Documentation](https://aws-pynamo.readthedocs.io/en/latest/) · [Source](https://github.com/Kieran-Bacon/pynamo) · [Changelog](https://aws-pynamo.readthedocs.io/en/latest/changelog/)
+
 pynamo is a toolkit for building event-driven, serverless applications on DynamoDB and AWS AppSync with pydantic. You describe your data once, as pydantic models, and pynamo uses those same models at every stage of a change's life:
 
-1. **Stored**: [`pynamo.models`](models.md) reads and writes the models in a DynamoDB table, building every key from the model's own attributes.
-2. **Served**: [`pynamo.api`](api.md) publishes functions that take and return the models as an AppSync GraphQL API, generating the schema from their type hints.
-3. **Reacted to**: [`pynamo.streams`](streams.md) hands every change to an item back to your code as a before and after pair of models, so work can follow on from a write without the writer knowing about it.
+1. **Stored**: [`pynamo.models`](https://aws-pynamo.readthedocs.io/en/latest/models/) reads and writes the models in a DynamoDB table, building every key from the model's own attributes.
+2. **Served**: [`pynamo.api`](https://aws-pynamo.readthedocs.io/en/latest/api/) publishes functions that take and return the models as an AppSync GraphQL API, generating the schema from their type hints.
+3. **Reacted to**: [`pynamo.streams`](https://aws-pynamo.readthedocs.io/en/latest/streams/) hands every change to an item back to your code as a before and after pair of models, so work can follow on from a write without the writer knowing about it.
 
 A change moves through an application like a tide. It comes in through the API, is written to the table, and then flows back out through the stream to whatever reacts to it:
 
@@ -109,8 +111,9 @@ The three subpackages share models but don't depend on each other:
 
 ## Guides
 
-- [Models](models.md): defining models and their keys, reading and writing them with `get`, `query`, `scan`, `put`, `update`, `delete` and `remove`, and querying several models at once with `DynamoCollection`.
-- [GraphQL API](api.md): registering resolvers, how Python types map to GraphQL, and deploying the router to AppSync.
-- [Streams](streams.md): registering change handlers, how a change finds its handler, and how failures and timeouts are retried.
-- [Types](types.md): shared field types that are safe to store, such as `Datetime`, `UUID4`, `Email` and `UKAddress`.
-- [Considerations](CONSIDERATIONS.md): the limitations and quirks of each part.
+- [Models](https://aws-pynamo.readthedocs.io/en/latest/models/): defining models and their keys, reading and writing them with `get`, `query`, `scan`, `put`, `update`, `delete` and `remove`, and querying several models at once with `DynamoCollection`.
+- [GraphQL API](https://aws-pynamo.readthedocs.io/en/latest/api/): registering resolvers, how Python types map to GraphQL, and deploying the router to AppSync.
+- [Streams](https://aws-pynamo.readthedocs.io/en/latest/streams/): registering change handlers, how a change finds its handler, and how failures and timeouts are retried.
+- [Types](https://aws-pynamo.readthedocs.io/en/latest/types/): shared field types that are safe to store, such as `Datetime`, `UUID4`, `Email` and `UKAddress`.
+- [API reference](https://aws-pynamo.readthedocs.io/en/latest/reference/models/): every public class and function, generated from the docstrings.
+- [Considerations](https://aws-pynamo.readthedocs.io/en/latest/CONSIDERATIONS/): the limitations and quirks of each part.

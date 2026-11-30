@@ -1,7 +1,6 @@
 # Considerations
 
-These are the limitations and quirks of the implementation, to be worked into the
-package documentation.
+These are the limitations and quirks of each part of pynamo, worth knowing before relying on it.
 
 ## Models (`pynamo.models`)
 
@@ -200,7 +199,7 @@ before requests do.
 
 ### Each injected type can be asked for once
 
-A resolver may have one `AppSyncEvent` parameter and one `CognitoUser` parameter. Two parameters of the same injected type raise `SchemaError`. Injected parameters are recognised by their exact annotation, so `CognitoUser | None` or an `Annotated` `CognitoUser` is treated as a GraphQL argument, and building the schema fails. There's no optional sign-in: a resolver that serves both signed-in and anonymous callers should take the `AppSyncEvent` and check its `identity`.
+A resolver may have one parameter each of `AppSyncEvent`, `CognitoUser`, `IamCaller` and `Caller`. Two parameters of the same injected type raise `SchemaError`. Injected parameters are recognised by their exact annotation, so `CognitoUser | None`, `CognitoUser | IamCaller` written out (rather than `Caller`) or an `Annotated` `CognitoUser` is treated as a GraphQL argument, and building the schema fails. A resolver serving callers who may not be signed in should take the `AppSyncEvent` and check its `identity`.
 
 ### `CognitoUser` is recognised by its identity's keys
 
@@ -209,6 +208,48 @@ A caller is taken to be a Cognito user pool user when its identity has both an `
 ### Devices are managed with Cognito's admin APIs
 
 AppSync's `Authorization` header holds either the user's ID token or access token, depending on the client, and Cognito's own-device APIs need the access token. `CognitoUser` and `CognitoDevice` use the admin APIs instead, so the Lambda function needs `cognito-idp:AdminListDevices`, `cognito-idp:AdminForgetDevice` and `cognito-idp:AdminUpdateDeviceStatus` on the user pool. Pool access is therefore controlled by the function's IAM role rather than the caller's token: a resolver can act on any user's devices if it builds a `CognitoUser` itself. Device tracking must be turned on for the pool, or `devices()` returns nothing. One Cognito client is kept per region for the life of the Lambda process.
+
+### Callers are recognised by their identity's keys
+
+An identity with both an `issuer` and a `username` is a Cognito user, and one with an `accountId` and `userArn` an IAM caller; no other mode's identity has these. Any other caller, such as one using an API key, OpenID Connect or a Lambda authoriser, is neither: it's refused by every `auth` mode, and raises `UnsupportedCallerError` for a `Caller` parameter.
+
+### Groups come from the caller's token
+
+`Cognito(groups=...)` is checked against the groups in the caller's token, so removing a user from a group takes effect only when their token expires, an hour by default. A mode is satisfied by membership of any one of its groups; requiring several groups at once needs a check in the resolver.
+
+### User pools are only told apart in the Lambda function
+
+AppSync's `cognito_groups` match group names in any of the API's user pools, and a field has a single `@aws_cognito_user_pools` directive, so the printed directive is the union of all its `Cognito` modes' groups. A client `Owner` therefore passes AppSync on a field meant for staff `Owner`s, and is only refused by the router's pool check. Turning that check off with `enforce_auth=False` leaves the pools unchecked. The check runs in the Lambda function, so a refused caller still costs an invocation.
+
+### Pool names are checked, pool IDs aren't
+
+Every pool named in `auth` or `default_auth` must be a key of the handling router's `user_pools`, or building the schema, and the first event, raise `SchemaError`. The IDs aren't checked against Cognito: a wrong ID makes that pool's users unknown, so `Cognito` modes naming the pool refuse them with `UserPoolNotAllowedError`, while modes naming no pools still allow them. Generating the schema only needs the names, so placeholder IDs are enough when the real ones aren't available, e.g. in CI.
+
+### A sub-router's default is fixed when it's included
+
+`include_router` copies resolvers, so an included router's `default_auth` is fixed onto its fields without their own `auth` when it's included. Changing either router's default afterwards doesn't change fields already included. Fields of routers without a default keep none, so they take the default of whichever router finally handles the events. `enforce_auth` and `multi_auth` always come from the router that handles the event or prints the schema.
+
+### Directives assume Cognito is the default mode
+
+The router can't see the API's configuration, so `multi_auth` must say whether the API has modes besides its Cognito user pool. Without it, only `@aws_auth` is printed, and only for fields limited to groups; AppSync doesn't allow `@aws_auth` on APIs with several modes. With it, `@aws_cognito_user_pools` and `@aws_iam` are printed, which AppSync only enforces on APIs with several modes. The AppSync docs don't say whether the wrong setting is rejected or silently unenforced.
+
+With `multi_auth`, every object type a field reaches gets the directives of every mode that reaches it, through nested models and lists, so types don't rely on the default mode either. Input types, enums and scalars get none, as AppSync doesn't authorise them. A type reached by several fields gets every one of their modes, so its fields are readable by any of them wherever it's returned.
+
+### Directives can be left out without warning
+
+`Router(enforce_auth=False)` turns off the Lambda check, and `sdl(include_auth_directives=False)` or `--no-auth-directives` the directives in the schema. With only one off, the other still applies; with both off, every field is open to callers of the API's default mode. The directives only take effect once the printed schema is deployed.
+
+### The schema is printed from its syntax tree
+
+graphql-core doesn't print applied directives, so `print_sdl` parses graphql-core's printed schema, adds the directives to its syntax tree and prints that. graphql-core's tree printer doesn't keep the blank line before a described field, so described fields follow each other directly.
+
+### Descriptions assume Google-style docstrings
+
+A docstring's sections are lines of only a name and a colon, such as `Args:`, with entries indented beneath as `name: text` or `name (type): text`. Docstrings in other styles, such as reStructuredText `:param name:` fields or NumPy underlined sections, are published whole as the summary. A summary line that is only a word and a colon starts a section, so it and the lines after it are left out. `Page`'s own docstring describes its `items` and `token` fields.
+
+### Generating the files imports the app
+
+`pynamo-appsync` imports the router's module, which runs its module-level code, from the working directory. The module must import without the Lambda's runtime configuration, such as environment variables that only exist when deployed; read those with defaults, or after import. Type and field order follows the order resolvers are registered in, so the schema only changes when the code does.
 
 ### `include_router` copies resolvers once
 

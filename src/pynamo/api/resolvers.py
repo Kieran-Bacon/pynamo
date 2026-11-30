@@ -3,8 +3,9 @@
 A `Resolver` records a function and how it appears in the schema. Its parameters are
 the field's GraphQL arguments, except those annotated with an injected type, which are
 built from the invoking event instead: `AppSyncEvent` is passed the event itself, and
-`CognitoUser` the Cognito user calling the API. Annotations are resolved on first use rather than when the
-function is registered, so they can reference classes defined after it.
+`CognitoUser`, `IamCaller` and `Caller` the caller. A resolver may also list the
+authorisation modes allowed to call it. Annotations are resolved on first use rather
+than when the function is registered, so they can reference classes defined after it.
 """
 
 import functools
@@ -14,18 +15,22 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal, NamedTuple
 
-from .cognito import CognitoUser
+from .auth import FieldAuth
+from .callers import Caller, CognitoUser, IamCaller, Request
+from .docstrings import Docstring, parse_docstring
 from .errors import SchemaError
 from .events import AppSyncEvent
 
 type Operation = Literal["Query", "Mutation"]
 """The root type a resolver is a field of."""
 
-_INJECTED: dict[Any, Callable[[AppSyncEvent], Any]] = {
-    AppSyncEvent: lambda event: event,
-    CognitoUser: CognitoUser.from_event,
+_INJECTED: dict[Any, Callable[[Request], Any]] = {
+    AppSyncEvent: lambda request: request.event,
+    CognitoUser: Request.require_cognito_user,
+    IamCaller: Request.require_iam_caller,
+    Caller: Request.require_caller,
 }
-"""Each type passed to a parameter from the event, with how it's built from the event."""
+"""Each type passed to a parameter from the request, with how it's built from it."""
 
 
 class Argument(NamedTuple):
@@ -48,8 +53,11 @@ class Resolver:
         func: The function called to resolve the field
         operation: The root type the field belongs to
         name: The field's GraphQL name
-        description: The field's description in the schema
+        description: The field's description in the schema, or None to use the
+            function's docstring summary
         deprecation_reason: Why the field is deprecated, or None if it isn't
+        auth: The authorisation modes allowed to call the field, or None to use the
+            router's default
     """
 
     func: Callable[..., Any]
@@ -57,6 +65,7 @@ class Resolver:
     name: str
     description: str | None = None
     deprecation_reason: str | None = None
+    auth: FieldAuth | None = None
 
     @functools.cached_property
     def _hints(self) -> dict[str, Any]:
@@ -93,11 +102,11 @@ class Resolver:
         return parameters
 
     @functools.cached_property
-    def injected(self) -> dict[str, Callable[[AppSyncEvent], Any]]:
-        """The parameters built from the event rather than passed as arguments.
+    def injected(self) -> dict[str, Callable[[Request], Any]]:
+        """The parameters built from the request rather than passed as arguments.
 
         Returns:
-            How to build each parameter's value from the event, by parameter name
+            How to build each parameter's value from the request, by parameter name
 
         Raises:
             SchemaError: If more than one parameter is annotated with the same
@@ -141,6 +150,12 @@ class Resolver:
                 has_default=parameter.default is not inspect.Parameter.empty,
             )
         return arguments
+
+    @functools.cached_property
+    def docstring(self) -> Docstring:
+        """The function's docstring, describing the field and its arguments."""
+        docstring = parse_docstring(self.func.__doc__)
+        return docstring
 
     @functools.cached_property
     def return_annotation(self) -> Any:
