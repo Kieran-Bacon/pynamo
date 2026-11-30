@@ -3,14 +3,14 @@
 import datetime
 import decimal
 import enum
-import inspect
 import textwrap
 
 import pydantic
 import pytest
 from pydantic.alias_generators import to_camel
 
-from pynamo.api import AppSyncEvent, SchemaError
+from pynamo.api import AppSyncEvent, Cognito, Iam, SchemaError
+from pynamo.api.auth import FieldAuth
 from pynamo.api.resolvers import Resolver
 from pynamo.api.schema import build_schema, print_sdl
 from pynamo.models import DynamoModel, Page, single_table_indexes
@@ -95,11 +95,9 @@ def test_docs_example():
 
             type User {
               userId: String!
-
               """Display name"""
               name: String!
               age: Int!
-
               """The user's posts."""
               posts: [Post!]!
             }
@@ -252,57 +250,101 @@ def test_a_query_is_required():
         build_schema([Resolver(update, "Mutation", "update")], to_camel)
 
 
-# Group directives
+# Authorisation directives
 
 
-def _group_schema():
-    """Build a schema with fields limited to groups beside open and deprecated ones."""
+class Site(pydantic.BaseModel):
+    """A site, holding equipment."""
 
-    def ping() -> str:
-        """A description over several lines.
+    name: str
+    equipment: list[Equipment]
 
-        report: String!
-        """
+
+class Equipment(pydantic.BaseModel):
+    """Equipment at a site, which may hold more equipment."""
+
+    serial: str
+    parts: list[Equipment] = []
+    owner: Owner | None = None
+
+
+class Owner(pydantic.BaseModel):
+    """Who owns some equipment."""
+
+    name: str
+
+
+class SiteFilter(pydantic.BaseModel):
+    """Which sites to list."""
+
+    name: str
+
+
+def _auth_schema():
+    """Build a schema whose fields reach the same types by different modes."""
+
+    def sites(where: SiteFilter) -> list[Site]:
         raise NotImplementedError
 
-    def report(report_id: str) -> str:
+    def owner() -> Owner:
         raise NotImplementedError
 
-    def reset() -> bool:
-        raise NotImplementedError
-
+    staff = FieldAuth((Cognito(pools=["staff"], groups=["Owner"]),))
+    service = FieldAuth((Iam(),))
     return build_schema(
         [
-            Resolver(ping, "Query", "ping", description=inspect.getdoc(ping)),
-            Resolver(report, "Query", "report", groups=frozenset({"staff", "admins"})),
-            Resolver(
-                reset,
-                "Mutation",
-                "reset",
-                deprecation_reason="Gone",
-                groups=frozenset({"admins"}),
-            ),
+            Resolver(sites, "Query", "sites", auth=staff),
+            Resolver(owner, "Query", "owner", auth=service),
         ],
         to_camel,
     )
 
 
-@pytest.mark.parametrize("directive", ["aws_auth", "aws_cognito_user_pools"])
-def test_group_directives_are_printed_on_their_fields(directive):
-    sdl = print_sdl(_group_schema(), directive)
+def test_types_get_every_mode_reaching_them():
+    sdl = print_sdl(_auth_schema(), multi_auth=True)
+
+    # Reached through a list, a nested list and an optional field, by staff only
+    assert "type Site @aws_cognito_user_pools {" in sdl
+    assert "type Equipment @aws_cognito_user_pools {" in sdl
+    # Also returned directly to IAM callers
+    assert "type Owner @aws_cognito_user_pools @aws_iam {" in sdl
+    # Input types and the root types get no directives
+    assert "input SiteFilterInput {" in sdl
+    assert "type Query {" in sdl
+
+
+def test_fields_keep_their_groups():
+    sdl = print_sdl(_auth_schema(), multi_auth=True)
 
     assert (
-        f'report(reportId: String!): String! @{directive}(cognito_groups: ["admins", "staff"])'
+        'sites(where: SiteFilterInput!): [Site!]! @aws_cognito_user_pools(cognito_groups: ["Owner"])'
         in sdl
     )
-    assert (
-        f'reset: Boolean! @deprecated(reason: "Gone") @{directive}(cognito_groups: ["admins"])'
-        in sdl
+    assert "owner: Owner! @aws_iam" in sdl
+
+
+def test_types_get_no_directives_for_a_user_pool_alone():
+    def sites() -> list[Site]:
+        raise NotImplementedError
+
+    auth = FieldAuth((Cognito(groups=["Owner"]),))
+    sdl = print_sdl(
+        build_schema([Resolver(sites, "Query", "sites", auth=auth)], to_camel),
+        multi_auth=False,
     )
-    # Neither the open field nor a description line naming a limited field gains one
-    assert "  ping: String!\n" in sdl
-    assert "  report: String!\n" in sdl
+
+    assert 'sites: [Site!]! @aws_auth(cognito_groups: ["Owner"])' in sdl
+    assert "type Site {" in sdl
 
 
-def test_group_directives_can_be_left_out():
-    assert "@aws" not in print_sdl(_group_schema())
+def test_directives_can_be_left_out():
+    assert "@aws" not in print_sdl(_auth_schema())
+
+
+def test_aws_scalars_are_left_out_of_the_printed_schema():
+    def at() -> datetime.datetime:
+        raise NotImplementedError
+
+    sdl = print_sdl(build_schema([Resolver(at, "Query", "at")], to_camel))
+
+    assert sdl == "type Query {\n  at: AWSDateTime!\n}"

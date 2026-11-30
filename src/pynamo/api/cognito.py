@@ -2,7 +2,8 @@
 
 A resolver parameter annotated `CognitoUser` is passed the caller, built from the event's
 identity, instead of being a GraphQL argument. Callers not signed in with a Cognito user
-pool raise `NotCognitoUserError`.
+pool raise `NotCognitoUserError`. `UserPools` names the pools an API accepts, so a user's
+pool can be told apart by name rather than ID.
 
 Devices are managed with Cognito's admin APIs, as AppSync doesn't reliably pass the
 user's access token. The Lambda function therefore needs the matching IAM permissions
@@ -11,6 +12,7 @@ on the pool: `cognito-idp:AdminListDevices`, `cognito-idp:AdminForgetDevice` and
 """
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Self, cast
@@ -38,6 +40,30 @@ _NAME = "device_name"
 
 _REMEMBERED = "dev:device_remembered_status"
 """The device attribute holding whether the device is remembered."""
+
+
+class UserPools:
+    """The Cognito user pools an API accepts, each under a name of the app's choosing.
+
+    Attributes:
+        ids: Each pool's ID, by name
+        names: Each pool's name, by ID, as callers only carry the ID
+    """
+
+    def __init__(self, ids: Mapping[str, str] | None = None) -> None:
+        """Name the pools an API accepts.
+
+        Args:
+            ids: Each pool's ID by name, e.g. `{"staff": "eu-west-2_AbC"}`
+
+        Raises:
+            ValueError: If two names share a pool ID
+        """
+        self.ids = dict(ids or {})
+        self.names = {pool_id: name for name, pool_id in self.ids.items()}
+        # A shared ID would make a user's pool name ambiguous
+        if len(self.names) < len(self.ids):
+            raise ValueError("Each user pool name must have its own pool ID")
 
 
 def _client(region: str) -> CognitoIdentityProviderClient:
@@ -137,6 +163,7 @@ class CognitoUser:
         claims: The claims of the token the user called the API with
         user_pool_id: The ID of the user pool the user is in
         region: The AWS region of the user pool
+        pool: The name the router gives the user pool, or None if it isn't named
     """
 
     sub: str
@@ -145,10 +172,17 @@ class CognitoUser:
     claims: dict[str, Any]
     user_pool_id: str
     region: str
+    pool: str | None = None
 
     @classmethod
-    def from_event(cls, event: AppSyncEvent) -> Self:
+    def from_event(
+        cls, event: AppSyncEvent, user_pools: UserPools | None = None
+    ) -> Self:
         """Build the user calling the API from an AppSync event's identity.
+
+        Args:
+            event: The event AppSync invoked the function with
+            user_pools: The pools the API accepts, which name the user's pool
 
         Raises:
             NotCognitoUserError: If the caller isn't signed in with a Cognito user pool
@@ -167,6 +201,7 @@ class CognitoUser:
                 claims=cognito_identity["claims"],
                 user_pool_id=user_pool_id,
                 region=user_pool_id.split("_", 1)[0],
+                pool=user_pools.names.get(user_pool_id) if user_pools else None,
             )
         raise NotCognitoUserError("The caller isn't signed in with a Cognito user pool")
 

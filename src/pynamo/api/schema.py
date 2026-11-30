@@ -20,20 +20,21 @@ annotations map to GraphQL types as follows:
 Field and argument names go through the router's name converter; type and enum value
 names are kept as they are.
 
-A root field limited to Cognito user pool groups can be printed with the AppSync
-directive enforcing them: `@aws_auth` for APIs authorised only by a user pool, or
-`@aws_cognito_user_pools` for APIs with additional authorisation modes.
+Root fields can be printed with the AppSync directives enforcing their authorisation
+modes. For APIs with several modes, every object type a root field reaches, through
+nested models and lists, is printed with the directives of every mode that reaches it,
+so AppSync lets those callers read its fields.
 """
 
+import dataclasses
 import datetime
 import decimal
 import enum
 import inspect
-import json
 import typing
 from collections.abc import Callable, Iterable, Mapping
 from types import UnionType
-from typing import Annotated, Any, Literal, NamedTuple, TypeAliasType
+from typing import Annotated, Any, NamedTuple, TypeAliasType
 
 import graphql
 import pydantic
@@ -57,29 +58,35 @@ from graphql import (
     GraphQLString,
     GraphQLType,
 )
+from graphql.language import (
+    ArgumentNode,
+    DirectiveNode,
+    ListValueNode,
+    NameNode,
+    ObjectTypeDefinitionNode,
+    ScalarTypeDefinitionNode,
+    StringValueNode,
+)
 
 from ..models import Page
 from ..types import UUID4, Id
+from .auth import AuthDirective, FieldAuth
 from .errors import SchemaError
 from .resolvers import Operation, Resolver
 
 type NameConverter = Callable[[str], str]
 """Converts a Python field, argument or resolver name to its GraphQL name."""
 
-type GroupDirective = Literal["aws_auth", "aws_cognito_user_pools"]
-"""The AppSync directive printed on root fields limited to Cognito user pool groups."""
-
-_GROUPS = "cognito_groups"
-"""The key of a root field's extensions holding the groups it's limited to."""
+_AUTH = "auth"
+"""The key of a root field's extensions holding its `FieldAuth`, or None."""
 
 # AppSync defines these scalars itself and rejects schemas that declare them
 _AWS_JSON = GraphQLScalarType("AWSJSON")
 _AWS_DATE_TIME = GraphQLScalarType("AWSDateTime")
 _AWS_DATE = GraphQLScalarType("AWSDate")
 _AWS_TIME = GraphQLScalarType("AWSTime")
-_AWS_SCALAR_DEFINITIONS = frozenset(
-    f"scalar {scalar.name}"
-    for scalar in (_AWS_JSON, _AWS_DATE_TIME, _AWS_DATE, _AWS_TIME)
+_AWS_SCALAR_NAMES = frozenset(
+    scalar.name for scalar in (_AWS_JSON, _AWS_DATE_TIME, _AWS_DATE, _AWS_TIME)
 )
 
 # The scalar each Python type maps to, matched exactly (so `bool` isn't an `int`)
@@ -409,9 +416,18 @@ class _TypeMapper:
 
 
 def _root_field(
-    mapper: _TypeMapper, resolver: Resolver, converter: NameConverter
+    mapper: _TypeMapper,
+    resolver: Resolver,
+    converter: NameConverter,
+    default_auth: FieldAuth | None,
 ) -> GraphQLField:
     """Create the `Query` or `Mutation` field for a resolver.
+
+    Args:
+        mapper: Maps the resolver's annotations to GraphQL types
+        resolver: The resolver the field is for
+        converter: Converts Python argument names to GraphQL names
+        default_auth: The authorisation modes of resolvers without their own
 
     Raises:
         SchemaError: If an argument or the return type isn't supported
@@ -439,25 +455,27 @@ def _root_field(
     except SchemaError as error:
         raise SchemaError(f"Resolver {resolver.name!r} return type: {error}") from error
 
-    # Keep the field's groups on it, sorted so the printed schema is stable
-    groups = sorted(resolver.groups) if resolver.groups is not None else None
+    # Keep the field's authorisation modes on it, for printing its directives
     return GraphQLField(
         graphql.assert_output_type(return_type),
         args=graphql_arguments,
         description=resolver.description,
         deprecation_reason=resolver.deprecation_reason,
-        extensions={_GROUPS: groups},
+        extensions={_AUTH: resolver.auth or default_auth},
     )
 
 
 def build_schema(
-    resolvers: Iterable[Resolver], converter: NameConverter
+    resolvers: Iterable[Resolver],
+    converter: NameConverter,
+    default_auth: FieldAuth | None = None,
 ) -> GraphQLSchema:
     """Build the schema whose `Query` and `Mutation` fields are the given resolvers.
 
     Args:
         resolvers: The resolvers, each with its GraphQL name
         converter: Converts Python field and argument names to GraphQL names
+        default_auth: The authorisation modes of resolvers without their own
 
     Raises:
         SchemaError: If there are no queries, two resolvers share a name, a type isn't
@@ -473,7 +491,7 @@ def build_schema(
             raise SchemaError(
                 f"More than one resolver is named {resolver.name!r} on {resolver.operation}"
             )
-        fields[resolver.name] = _root_field(mapper, resolver, converter)
+        fields[resolver.name] = _root_field(mapper, resolver, converter, default_auth)
 
     # GraphQL, and so AppSync, requires a Query type with at least one field
     if not roots["Query"]:
@@ -493,66 +511,140 @@ def build_schema(
     return schema
 
 
-def _group_directives(
-    schema: GraphQLSchema, directive: GroupDirective
-) -> dict[tuple[str, str], str]:
-    """Write the directive for each root field limited to groups.
-
-    Returns:
-        The directive's text, by root type name and field name
-    """
-    directives = {}
+def _root_fields(schema: GraphQLSchema) -> Iterable[tuple[str, str, GraphQLField]]:
+    """List the schema's `Query` and `Mutation` fields with their type's name."""
     for root in (schema.query_type, schema.mutation_type):
         if root is not None:
             for name, field in root.fields.items():
-                groups = field.extensions.get(_GROUPS)
-                # JSON strings are valid GraphQL strings, escapes included
-                if groups:
-                    values = ", ".join(json.dumps(group) for group in groups)
-                    directives[root.name, name] = (
-                        f" @{directive}(cognito_groups: [{values}])"
-                    )
+                yield root.name, name, field
+
+
+def _field_directives(
+    schema: GraphQLSchema, multi_auth: bool
+) -> dict[tuple[str, str], list[AuthDirective]]:
+    """Get the directives of each root field, by type name and field name.
+
+    Raises:
+        SchemaError: If `multi_auth` is set and a field has no authorisation modes, or
+            a field uses a mode the API's authorisation can't express
+    """
+    directives = {}
+    for type_name, name, field in _root_fields(schema):
+        auth: FieldAuth | None = field.extensions.get(_AUTH)
+        if auth is not None:
+            directives[type_name, name] = auth.field_directives(multi_auth)
+        # With several modes, a field without directives would fall back to the default
+        elif multi_auth:
+            raise SchemaError(
+                f"{type_name}.{name} has no authorisation modes; give it auth= or set "
+                "the router's default_auth"
+            )
     return directives
 
 
-def _add_directives(sdl: str, directives: Mapping[tuple[str, str], str]) -> str:
-    """Append each field's directive to the line defining the field.
+def _type_directives(schema: GraphQLSchema) -> dict[str, set[str]]:
+    """Get the directives each object type needs, from the root fields reaching it.
 
-    Relies on graphql-core printing each field of a type on one line, indented by two
-    spaces, which holds while root field arguments have no descriptions.
+    A type reached by a field, directly, through nested types or in a list, needs the
+    directive of every mode allowed to call that field.
+
+    Returns:
+        The directive names each object type needs, by type name
     """
-    lines = sdl.split("\n")
-    type_name = None
-    in_description = False
-    for index, line in enumerate(lines):
-        stripped = line.strip()
-        # Track which type's fields the line is among
-        if line.startswith("type "):
-            type_name = line.split()[1]
-        elif line == "}":
-            type_name = None
-        # A line of only quotes opens or closes a description over several lines
-        elif stripped == '"""':
-            in_description = not in_description
-        # Any other line inside a type, and outside a description, defines a field
-        elif type_name and not in_description and not stripped.startswith('"""'):
-            field_name = stripped.split("(", 1)[0].split(":", 1)[0]
-            lines[index] = line + directives.get((type_name, field_name), "")
-    return "\n".join(lines)
+    reached: dict[str, set[str]] = {}
+    for _, _, field in _root_fields(schema):
+        auth: FieldAuth | None = field.extensions.get(_AUTH)
+        names = auth.type_directives if auth is not None else frozenset()
+        pending = [graphql.get_named_type(field.type)]
+        while pending:
+            named = pending.pop()
+            if isinstance(named, GraphQLObjectType):
+                current = reached.setdefault(named.name, set())
+                # Revisit a type only when it gains directives, so cycles end
+                if not names <= current:
+                    current |= names
+                    pending.extend(
+                        graphql.get_named_type(child.type)
+                        for child in named.fields.values()
+                    )
+    return reached
 
 
-def print_sdl(
-    schema: GraphQLSchema, group_directive: GroupDirective | None = None
-) -> str:
+def _directive_nodes(directives: Iterable[AuthDirective]) -> tuple[DirectiveNode, ...]:
+    """Create the AST nodes printing the directives."""
+    nodes = []
+    for directive in directives:
+        arguments: tuple[ArgumentNode, ...] = ()
+        if directive.groups is not None:
+            groups = tuple(StringValueNode(value=group) for group in directive.groups)
+            arguments = (
+                ArgumentNode(
+                    name=NameNode(value="cognito_groups"),
+                    value=ListValueNode(values=groups),
+                ),
+            )
+        nodes.append(
+            DirectiveNode(name=NameNode(value=directive.name), arguments=arguments)
+        )
+    return tuple(nodes)
+
+
+def _with_directives(
+    definition: ObjectTypeDefinitionNode,
+    field_directives: Mapping[tuple[str, str], list[AuthDirective]],
+    type_directives: Mapping[str, set[str]],
+) -> ObjectTypeDefinitionNode:
+    """Copy an object type's definition, adding its directives and its fields'."""
+    type_name = definition.name.value
+    fields = []
+    for field in definition.fields or ():
+        added = field_directives.get((type_name, field.name.value), [])
+        fields.append(
+            dataclasses.replace(
+                field,
+                directives=(*(field.directives or ()), *_directive_nodes(added)),
+            )
+        )
+    # Sorted, so a type's directives are printed in the same order every time
+    names = sorted(type_directives.get(type_name, ()))
+    own = _directive_nodes(AuthDirective(name) for name in names)
+    return dataclasses.replace(
+        definition,
+        fields=tuple(fields),
+        directives=(*(definition.directives or ()), *own),
+    )
+
+
+def print_sdl(schema: GraphQLSchema, multi_auth: bool | None = None) -> str:
     """Print a schema as SDL that AppSync accepts, leaving out AppSync's own scalars.
 
     Args:
         schema: The schema to print
-        group_directive: The directive printed on root fields limited to groups, or
-            None to print them without one
+        multi_auth: Whether the API has several authorisation modes, which prints every
+            mode's directive on root fields and the types they reach; False prints only
+            `@aws_auth` for fields limited to groups, and None prints no directives
+
+    Raises:
+        SchemaError: If a field's authorisation modes can't be printed for the API
     """
-    blocks = graphql.print_schema(schema).split("\n\n")
-    sdl = "\n\n".join(block for block in blocks if block not in _AWS_SCALAR_DEFINITIONS)
-    if group_directive is not None:
-        sdl = _add_directives(sdl, _group_directives(schema, group_directive))
-    return sdl
+    field_directives = (
+        _field_directives(schema, multi_auth) if multi_auth is not None else {}
+    )
+    type_directives = _type_directives(schema) if multi_auth else {}
+
+    # Edit the printed schema's syntax tree, as graphql-core doesn't print directives
+    document = graphql.parse(graphql.print_schema(schema), no_location=True)
+    definitions = []
+    for definition in document.definitions:
+        # AppSync defines its own scalars and rejects schemas that declare them
+        if (
+            isinstance(definition, ScalarTypeDefinitionNode)
+            and definition.name.value in _AWS_SCALAR_NAMES
+        ):
+            continue
+        if isinstance(definition, ObjectTypeDefinitionNode):
+            definition = _with_directives(definition, field_directives, type_directives)
+        definitions.append(definition)
+    return graphql.print_ast(
+        dataclasses.replace(document, definitions=tuple(definitions))
+    )

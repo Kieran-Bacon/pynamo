@@ -1,20 +1,25 @@
 """Serve pydantic models through AWS AppSync, with Lambda as a direct resolver.
 
-`events` types the AppSync Lambda event, `cognito` the Cognito user calling the API,
-`errors` the exceptions raised, `resolvers`
-the functions resolving root fields, `schema` the GraphQL schema built from them,
-`codec` the conversion of arguments and results, and `router` the `Router` tying them
-together. The public API is re-exported here.
+`events` types the AppSync Lambda event, `cognito` and `callers` who is calling the API,
+`auth` the authorisation modes allowed to call each field, `errors` the exceptions
+raised, `resolvers` the functions resolving root fields, `schema` the GraphQL schema
+built from them, `codec` the conversion of arguments and results, and `router` the
+`Router` tying them together. The public API is re-exported here.
 """
 
+from .auth import AuthMode, Cognito, Iam
+from .callers import Caller, IamCaller
 from .cognito import CognitoDevice, CognitoUser
 from .errors import (
     ArgumentError,
     ForbiddenError,
     GraphQLApiError,
     NotCognitoUserError,
+    NotIamCallerError,
     ResolverNotFoundError,
     SchemaError,
+    UnsupportedCallerError,
+    UserPoolNotAllowedError,
 )
 from .events import (
     AppSyncEvent,
@@ -35,19 +40,27 @@ __all__ = [
     "AppSyncInfo",
     "AppSyncRequest",
     "ArgumentError",
+    "AuthMode",
+    "Caller",
+    "Cognito",
     "CognitoDevice",
     "CognitoIdentity",
     "CognitoUser",
     "ForbiddenError",
     "GraphQLApiError",
+    "Iam",
+    "IamCaller",
     "IamIdentity",
     "Identity",
     "LambdaIdentity",
     "NameConverter",
     "NotCognitoUserError",
+    "NotIamCallerError",
     "OidcIdentity",
     "PreviousResult",
     "ResolverNotFoundError",
     "Router",
     "SchemaError",
+    "UnsupportedCallerError",
+    "UserPoolNotAllowedError",
 ]

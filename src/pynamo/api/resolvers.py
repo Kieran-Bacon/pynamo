@@ -3,9 +3,9 @@
 A `Resolver` records a function and how it appears in the schema. Its parameters are
 the field's GraphQL arguments, except those annotated with an injected type, which are
 built from the invoking event instead: `AppSyncEvent` is passed the event itself, and
-`CognitoUser` the Cognito user calling the API. A resolver may also be limited to the
-members of Cognito user pool groups. Annotations are resolved on first use rather than when the
-function is registered, so they can reference classes defined after it.
+`CognitoUser`, `IamCaller` and `Caller` the caller. A resolver may also list the
+authorisation modes allowed to call it. Annotations are resolved on first use rather
+than when the function is registered, so they can reference classes defined after it.
 """
 
 import functools
@@ -15,18 +15,21 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal, NamedTuple
 
-from .cognito import CognitoUser
-from .errors import ForbiddenError, SchemaError
+from .auth import FieldAuth
+from .callers import Caller, CognitoUser, IamCaller, Request
+from .errors import SchemaError
 from .events import AppSyncEvent
 
 type Operation = Literal["Query", "Mutation"]
 """The root type a resolver is a field of."""
 
-_INJECTED: dict[Any, Callable[[AppSyncEvent], Any]] = {
-    AppSyncEvent: lambda event: event,
-    CognitoUser: CognitoUser.from_event,
+_INJECTED: dict[Any, Callable[[Request], Any]] = {
+    AppSyncEvent: lambda request: request.event,
+    CognitoUser: Request.require_cognito_user,
+    IamCaller: Request.require_iam_caller,
+    Caller: Request.require_caller,
 }
-"""Each type passed to a parameter from the event, with how it's built from the event."""
+"""Each type passed to a parameter from the request, with how it's built from it."""
 
 
 class Argument(NamedTuple):
@@ -51,8 +54,8 @@ class Resolver:
         name: The field's GraphQL name
         description: The field's description in the schema
         deprecation_reason: Why the field is deprecated, or None if it isn't
-        groups: The Cognito user pool groups allowed to use the field, or None if it
-            isn't limited to any
+        auth: The authorisation modes allowed to call the field, or None to use the
+            router's default
     """
 
     func: Callable[..., Any]
@@ -60,7 +63,7 @@ class Resolver:
     name: str
     description: str | None = None
     deprecation_reason: str | None = None
-    groups: frozenset[str] | None = None
+    auth: FieldAuth | None = None
 
     @functools.cached_property
     def _hints(self) -> dict[str, Any]:
@@ -97,11 +100,11 @@ class Resolver:
         return parameters
 
     @functools.cached_property
-    def injected(self) -> dict[str, Callable[[AppSyncEvent], Any]]:
-        """The parameters built from the event rather than passed as arguments.
+    def injected(self) -> dict[str, Callable[[Request], Any]]:
+        """The parameters built from the request rather than passed as arguments.
 
         Returns:
-            How to build each parameter's value from the event, by parameter name
+            How to build each parameter's value from the request, by parameter name
 
         Raises:
             SchemaError: If more than one parameter is annotated with the same
@@ -145,25 +148,6 @@ class Resolver:
                 has_default=parameter.default is not inspect.Parameter.empty,
             )
         return arguments
-
-    def check_groups(self, event: AppSyncEvent) -> None:
-        """Check the caller is in at least one of the groups allowed to use the field.
-
-        Fields not limited to any groups are open to every caller.
-
-        Raises:
-            NotCognitoUserError: If the field is limited to groups, but the caller isn't
-                signed in with a Cognito user pool
-            ForbiddenError: If the caller is in none of the field's groups
-        """
-        if self.groups is not None:
-            user = CognitoUser.from_event(event)
-            # Membership of any one of the groups is enough
-            if self.groups.isdisjoint(user.groups):
-                raise ForbiddenError(
-                    f"{self.operation}.{self.name} is only for members of "
-                    f"{', '.join(sorted(self.groups))}"
-                )
 
     @functools.cached_property
     def return_annotation(self) -> Any:
