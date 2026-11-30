@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- `groups` on `router.query()` and `router.mutation()` limits a field to members of any of the given Cognito user pool groups. The router checks the caller's groups before the resolver runs, raising the new `ForbiddenError` (also a `PermissionError`) for callers in none of them and `NotCognitoUserError` for callers not signed in with a user pool. `Router(enforce_groups=False)` turns the check off, for APIs where AppSync enforces the groups instead.
+
+- `examples/cognito_groups.py`, a runnable router whose fields are limited to groups.
+
 ## [0.1.0b5] - 2026-11-30
 
 ### Added

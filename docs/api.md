@@ -149,6 +149,29 @@ tracking must be turned on for the user pool, and the Lambda function needs the
 `cognito-idp:AdminListDevices`, `cognito-idp:AdminForgetDevice` and
 `cognito-idp:AdminUpdateDeviceStatus` permissions on it.
 
+## Limiting fields to groups
+
+Pass `groups` to `router.query()` or `router.mutation()` to limit a field to members of
+any of those Cognito user pool groups. The router checks the caller's groups before
+decoding the arguments or calling the resolver, which doesn't need a `CognitoUser`
+parameter for this:
+
+```python
+@router.mutation(groups=["admins"])
+def delete_report(report_id: str) -> bool:
+    """Delete a report by ID; only for admins."""
+    ...
+```
+
+Callers in none of the groups raise `ForbiddenError`, and callers not signed in with a
+user pool raise `NotCognitoUserError`. `groups` must be a list or other collection of
+names, not a single string, and can't be empty. See
+[examples/cognito_groups.py](../examples/cognito_groups.py) for a runnable example.
+
+The check runs in the Lambda function by default. `Router(enforce_groups=False)` turns
+it off, for APIs where AppSync enforces the groups itself. The router still records each
+field's groups.
+
 ## Combining routers
 
 Routers can be split across modules and combined with `include_router`, which copies
@@ -187,7 +210,10 @@ read from what those resolvers return.
 - `ResolverNotFoundError`: an event names a field with no resolver.
 - `ArgumentError`: an event's arguments are missing or invalid.
 - `NotCognitoUserError`: a resolver asks for a `CognitoUser`, but the caller isn't
-  signed in with a Cognito user pool. It's also a `PermissionError`.
+  signed in with a Cognito user pool, or a field limited to groups is called by
+  someone who isn't. It's also a `PermissionError`.
+- `ForbiddenError`: a field limited to groups is called by a user in none of them. It's
+  also a `PermissionError`.
 
 Exceptions raised by resolvers aren't caught. AppSync reports any exception to the
 client with its class name as the `errorType`.

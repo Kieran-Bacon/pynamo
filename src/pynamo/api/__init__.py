@@ -10,6 +10,7 @@ together. The public API is re-exported here.
 from .cognito import CognitoDevice, CognitoUser
 from .errors import (
     ArgumentError,
+    ForbiddenError,
     GraphQLApiError,
     NotCognitoUserError,
     ResolverNotFoundError,
@@ -37,6 +38,7 @@ __all__ = [
     "CognitoDevice",
     "CognitoIdentity",
     "CognitoUser",
+    "ForbiddenError",
     "GraphQLApiError",
     "IamIdentity",
     "Identity",

@@ -9,6 +9,7 @@ from pynamo.api import (
     AppSyncEvent,
     ArgumentError,
     CognitoUser,
+    ForbiddenError,
     NotCognitoUserError,
     ResolverNotFoundError,
     Router,
@@ -238,17 +239,21 @@ def test_event_is_passed_to_its_parameter(router):
     assert result == "ada"
 
 
-def test_cognito_user_is_passed_to_its_parameter(router):
-    identity = {
+def _cognito_identity(groups: list[str] | None = None) -> dict[str, Any]:
+    """Create the identity of a Cognito user pool caller in the given groups."""
+    return {
         "sub": "s1",
         "issuer": "https://cognito-idp.eu-west-2.amazonaws.com/eu-west-2_Pool",
         "username": "ada",
         "claims": {},
         "sourceIp": [],
         "defaultAuthStrategy": "ALLOW",
-        "groups": None,
+        "groups": groups,
     }
-    result = router(_event("Query", "myPool", {}, [], identity=identity))
+
+
+def test_cognito_user_is_passed_to_its_parameter(router):
+    result = router(_event("Query", "myPool", {}, [], identity=_cognito_identity()))
 
     assert result == "ada in eu-west-2_Pool (eu-west-2)"
 
@@ -271,3 +276,62 @@ def test_fields_of_other_types_are_not_resolved(router):
 def test_invalid_arguments(router):
     with pytest.raises(ArgumentError, match="'userId' is required"):
         router(_event("Query", "getUser", {}, ["name"]))
+
+
+# Groups
+
+
+def _group_router(enforce_groups: bool = True) -> Router:
+    """A router with a mutation limited to the admins and owners groups."""
+    router = Router(enforce_groups=enforce_groups)
+
+    @router.mutation(groups=["admins", "owners"])
+    def reset() -> bool:
+        return True
+
+    return router
+
+
+@pytest.mark.parametrize("groups", [["admins"], ["owners", "staff"]])
+def test_members_of_any_group_may_call(groups):
+    event = _event("Mutation", "reset", {}, [], identity=_cognito_identity(groups))
+
+    assert _group_router()(event) is True
+
+
+@pytest.mark.parametrize("groups", [None, ["staff"]])
+def test_non_members_are_forbidden(groups):
+    event = _event("Mutation", "reset", {}, [], identity=_cognito_identity(groups))
+
+    with pytest.raises(
+        ForbiddenError, match="Mutation.reset is only for members of admins, owners"
+    ):
+        _group_router()(event)
+
+
+def test_groups_require_a_cognito_caller():
+    with pytest.raises(NotCognitoUserError):
+        _group_router()(_event("Mutation", "reset", {}, [], identity=None))
+
+
+def test_groups_are_not_checked_when_not_enforced():
+    event = _event("Mutation", "reset", {}, [], identity=None)
+
+    assert _group_router(enforce_groups=False)(event) is True
+
+
+def test_included_resolvers_are_checked_by_the_including_router():
+    router = Router()
+    router.include_router(_group_router(enforce_groups=False))
+
+    with pytest.raises(NotCognitoUserError):
+        router(_event("Mutation", "reset", {}, [], identity=None))
+
+
+@pytest.mark.parametrize(
+    ("groups", "message"),
+    [("admins", "collection of names"), ([], "at least one group")],
+)
+def test_invalid_groups_are_rejected(groups, message):
+    with pytest.raises(SchemaError, match=message):
+        Router().query(groups=groups)

@@ -31,3 +31,7 @@ class NotCognitoUserError(GraphQLApiError, PermissionError):
     Raised for callers authorised by an API key, IAM, OpenID Connect or a Lambda
     authoriser, which have no user pool user to build.
     """
+
+
+class ForbiddenError(GraphQLApiError, PermissionError):
+    """The caller is signed in, but isn't in any of the groups allowed to use a field."""

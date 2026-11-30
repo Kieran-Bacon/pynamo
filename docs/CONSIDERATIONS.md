@@ -210,6 +210,14 @@ A caller is taken to be a Cognito user pool user when its identity has both an `
 
 AppSync's `Authorization` header holds either the user's ID token or access token, depending on the client, and Cognito's own-device APIs need the access token. `CognitoUser` and `CognitoDevice` use the admin APIs instead, so the Lambda function needs `cognito-idp:AdminListDevices`, `cognito-idp:AdminForgetDevice` and `cognito-idp:AdminUpdateDeviceStatus` on the user pool. Pool access is therefore controlled by the function's IAM role rather than the caller's token: a resolver can act on any user's devices if it builds a `CognitoUser` itself. Device tracking must be turned on for the pool, or `devices()` returns nothing. One Cognito client is kept per region for the life of the Lambda process.
 
+### Group checks use the caller's token and run in the Lambda
+
+A field's `groups` are checked against the groups in the caller's token, so removing a user from a group takes effect only when their token expires, an hour by default. The check runs in the Lambda function, so a forbidden caller still costs an invocation. A field limited to groups is open to members of any one of them; requiring several groups at once needs a check in the resolver.
+
+### `enforce_groups=False` relies on AppSync to check groups
+
+`Router(enforce_groups=False)` skips the group check in the Lambda, for APIs where AppSync enforces the groups. Nothing in the schema enforces them yet, so until it does, turning the check off leaves fields limited to groups open to every caller. The router handling the event decides whether groups are checked, so resolvers copied with `include_router` follow the including router's setting, not the setting of the router they were registered on.
+
 ### `include_router` copies resolvers once
 
 `include_router` copies the resolvers registered on the other router at the time it's

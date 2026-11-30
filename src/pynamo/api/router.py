@@ -18,6 +18,7 @@ to deploy the AppSync API with.
 
 import inspect
 import logging
+from collections.abc import Collection
 from types import FunctionType
 from typing import Any, Protocol
 
@@ -41,25 +42,53 @@ class _Decorator(Protocol):
         ...
 
 
+def _group_names(groups: Collection[str] | None) -> frozenset[str] | None:
+    """Check the groups a resolver is limited to, and freeze them.
+
+    Raises:
+        SchemaError: If `groups` is a single string or empty
+    """
+    if groups is None:
+        return None
+    # A lone string would be read as a collection of one-letter group names
+    if isinstance(groups, str):
+        raise SchemaError(f"groups must be a collection of names, not {groups!r}")
+    # An empty collection would lock every caller out, which is never intended
+    if not groups:
+        raise SchemaError("groups must name at least one group")
+    return frozenset(groups)
+
+
 class Router:
     """Registers resolvers for an AppSync API and resolves its Lambda events.
 
     Attributes:
         name_converter: Converts Python names to GraphQL field, argument and resolver
             names
+        enforce_groups: Whether resolvers limited to groups check the caller's groups
+            before running
         _resolvers: Each resolver, by its root type and GraphQL name
         _schema: The schema built from the resolvers, until another is registered
     """
 
-    def __init__(self, *, name_converter: NameConverter | None = to_camel) -> None:
+    def __init__(
+        self,
+        *,
+        name_converter: NameConverter | None = to_camel,
+        enforce_groups: bool = True,
+    ) -> None:
         """Create a router.
 
         Args:
             name_converter: Converts Python names to GraphQL names; camelCase by
                 default, or None to keep Python names
+            enforce_groups: Whether to check the caller is in one of a resolver's
+                groups before running it; turn off only when AppSync enforces the
+                groups instead
         """
         # `str` returns a string unchanged, so it keeps the Python names
         self.name_converter: NameConverter = name_converter or str
+        self.enforce_groups = enforce_groups
         self._resolvers: dict[tuple[str, str], Resolver] = {}
         self._schema: GraphQLSchema | None = None
 
@@ -85,8 +114,14 @@ class Router:
         name: str | None,
         description: str | None,
         deprecation_reason: str | None,
+        groups: Collection[str] | None,
     ) -> _Decorator:
-        """Create a decorator registering a function as a field of `operation`."""
+        """Create a decorator registering a function as a field of `operation`.
+
+        Raises:
+            SchemaError: If `groups` is a single string or empty
+        """
+        group_names = _group_names(groups)
 
         def register[F: FunctionType](func: F) -> F:
             """Register `func` as a resolver and return it unchanged.
@@ -105,6 +140,7 @@ class Router:
                     name=name or self.name_converter(func.__name__),
                     description=description or inspect.getdoc(func),
                     deprecation_reason=deprecation_reason,
+                    groups=group_names,
                 )
             )
             return func
@@ -117,6 +153,7 @@ class Router:
         *,
         description: str | None = None,
         deprecation_reason: str | None = None,
+        groups: Collection[str] | None = None,
     ) -> _Decorator:
         """Register a function as a field of `Query`.
 
@@ -124,8 +161,13 @@ class Router:
             name: The field's GraphQL name; defaults to the converted function name
             description: The field's description; defaults to the function's docstring
             deprecation_reason: Marks the field deprecated, giving the reason
+            groups: Limits the field to members of any of these Cognito user pool
+                groups; by default it's open to every caller
+
+        Raises:
+            SchemaError: If `groups` is a single string or empty
         """
-        return self._register("Query", name, description, deprecation_reason)
+        return self._register("Query", name, description, deprecation_reason, groups)
 
     def mutation(
         self,
@@ -133,6 +175,7 @@ class Router:
         *,
         description: str | None = None,
         deprecation_reason: str | None = None,
+        groups: Collection[str] | None = None,
     ) -> _Decorator:
         """Register a function as a field of `Mutation`.
 
@@ -140,8 +183,13 @@ class Router:
             name: The field's GraphQL name; defaults to the converted function name
             description: The field's description; defaults to the function's docstring
             deprecation_reason: Marks the field deprecated, giving the reason
+            groups: Limits the field to members of any of these Cognito user pool
+                groups; by default it's open to every caller
+
+        Raises:
+            SchemaError: If `groups` is a single string or empty
         """
-        return self._register("Mutation", name, description, deprecation_reason)
+        return self._register("Mutation", name, description, deprecation_reason, groups)
 
     def include_router(self, router: Router) -> None:
         """Add another router's resolvers to this one.
@@ -192,8 +240,11 @@ class Router:
         Raises:
             ResolverNotFoundError: If no resolver is registered for the event's field
             ArgumentError: If the event's arguments don't match the resolver
-            NotCognitoUserError: If the resolver asks for a `CognitoUser`, but the
-                caller isn't signed in with a Cognito user pool
+            NotCognitoUserError: If the resolver asks for a `CognitoUser`, or is
+                limited to groups, but the caller isn't signed in with a Cognito user
+                pool
+            ForbiddenError: If the resolver is limited to groups the caller isn't in,
+                and the router enforces groups
         """
         info = event["info"]
         log.info("Resolving %s.%s", info["parentTypeName"], info["fieldName"])
@@ -203,6 +254,10 @@ class Router:
                 f"No resolver is registered for "
                 f"{info['parentTypeName']}.{info['fieldName']}"
             )
+
+        # Refuse callers outside the resolver's groups before doing any work
+        if self.enforce_groups:
+            resolver.check_groups(event)
 
         kwargs = decode_arguments(
             resolver, event.get("arguments") or {}, self.name_converter
