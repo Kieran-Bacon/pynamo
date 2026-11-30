@@ -4,7 +4,7 @@ from typing import Annotated
 
 import pytest
 
-from pynamo.api import AppSyncEvent, SchemaError
+from pynamo.api import AppSyncEvent, CognitoUser, SchemaError
 from pynamo.api.resolvers import Argument, Resolver
 
 
@@ -62,28 +62,32 @@ def test_undefined_names_are_reported():
         _ = Resolver(broken, "Query", "broken").return_annotation
 
 
-def test_event_parameter_is_not_an_argument():
-    def me(event: AppSyncEvent, verbose: bool = False) -> str:
+def test_injected_parameters_are_not_arguments():
+    def me(event: AppSyncEvent, user: CognitoUser, verbose: bool = False) -> str:
         raise NotImplementedError
 
     resolver = Resolver(me, "Query", "me")
-    assert resolver.event_parameter == "event"
+    assert set(resolver.injected) == {"event", "user"}
     assert list(resolver.arguments) == ["verbose"]
 
 
-def test_no_event_parameter():
+def test_no_injected_parameters():
     def ping() -> str:
         raise NotImplementedError
 
-    assert Resolver(ping, "Query", "ping").event_parameter is None
+    assert Resolver(ping, "Query", "ping").injected == {}
 
 
-def test_only_one_event_parameter():
-    def twice(first: AppSyncEvent, second: AppSyncEvent) -> str:
+@pytest.mark.parametrize("injected_type", [AppSyncEvent, CognitoUser])
+def test_only_one_parameter_per_injected_type(injected_type):
+    def twice(first, second) -> str:
         raise NotImplementedError
 
-    with pytest.raises(SchemaError, match="more than one AppSyncEvent"):
-        _ = Resolver(twice, "Query", "twice").event_parameter
+    twice.__annotations__.update(first=injected_type, second=injected_type)
+    with pytest.raises(
+        SchemaError, match=f"more than one {injected_type.__name__} parameter"
+    ):
+        _ = Resolver(twice, "Query", "twice").injected
 
 
 def test_return_annotation_is_required():

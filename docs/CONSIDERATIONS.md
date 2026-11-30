@@ -198,6 +198,18 @@ An unsupported annotation is only reported when the schema is built, or when the
 resolver is first called. Call `router.sdl()` in a test or deploy step to catch these
 before requests do.
 
+### Each injected type can be asked for once
+
+A resolver may have one `AppSyncEvent` parameter and one `CognitoUser` parameter. Two parameters of the same injected type raise `SchemaError`. Injected parameters are recognised by their exact annotation, so `CognitoUser | None` or an `Annotated` `CognitoUser` is treated as a GraphQL argument, and building the schema fails. There's no optional sign-in: a resolver that serves both signed-in and anonymous callers should take the `AppSyncEvent` and check its `identity`.
+
+### `CognitoUser` is recognised by its identity's keys
+
+A caller is taken to be a Cognito user pool user when its identity has both an `issuer` and a `username`, which no other authorisation mode's identity has. The user pool ID is the last part of the issuer URL, and the region is the start of the pool ID. `groups` and `claims` come from the caller's token, so they're as of when the token was issued, not fresh from the pool.
+
+### Devices are managed with Cognito's admin APIs
+
+AppSync's `Authorization` header holds either the user's ID token or access token, depending on the client, and Cognito's own-device APIs need the access token. `CognitoUser` and `CognitoDevice` use the admin APIs instead, so the Lambda function needs `cognito-idp:AdminListDevices`, `cognito-idp:AdminForgetDevice` and `cognito-idp:AdminUpdateDeviceStatus` on the user pool. Pool access is therefore controlled by the function's IAM role rather than the caller's token: a resolver can act on any user's devices if it builds a `CognitoUser` itself. Device tracking must be turned on for the pool, or `devices()` returns nothing. One Cognito client is kept per region for the life of the Lambda process.
+
 ### `include_router` copies resolvers once
 
 `include_router` copies the resolvers registered on the other router at the time it's

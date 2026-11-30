@@ -192,6 +192,8 @@ class Router:
         Raises:
             ResolverNotFoundError: If no resolver is registered for the event's field
             ArgumentError: If the event's arguments don't match the resolver
+            NotCognitoUserError: If the resolver asks for a `CognitoUser`, but the
+                caller isn't signed in with a Cognito user pool
         """
         info = event["info"]
         log.info("Resolving %s.%s", info["parentTypeName"], info["fieldName"])
@@ -202,12 +204,12 @@ class Router:
                 f"{info['parentTypeName']}.{info['fieldName']}"
             )
 
-        # Decode the arguments, passing the event to a parameter that asks for it
         kwargs = decode_arguments(
             resolver, event.get("arguments") or {}, self.name_converter
         )
-        if resolver.event_parameter is not None:
-            kwargs[resolver.event_parameter] = event
+        # Add the parameters built from the event, such as the event or Cognito user
+        for name, build in resolver.injected.items():
+            kwargs[name] = build(event)
 
         result = resolver.func(**kwargs)
         return encode_result(

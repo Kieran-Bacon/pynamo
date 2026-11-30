@@ -1,12 +1,20 @@
 """Serve pydantic models through AWS AppSync, with Lambda as a direct resolver.
 
-`events` types the AppSync Lambda event, `errors` the exceptions raised, `resolvers`
+`events` types the AppSync Lambda event, `cognito` the Cognito user calling the API,
+`errors` the exceptions raised, `resolvers`
 the functions resolving root fields, `schema` the GraphQL schema built from them,
 `codec` the conversion of arguments and results, and `router` the `Router` tying them
 together. The public API is re-exported here.
 """
 
-from .errors import ArgumentError, GraphQLApiError, ResolverNotFoundError, SchemaError
+from .cognito import CognitoDevice, CognitoUser
+from .errors import (
+    ArgumentError,
+    GraphQLApiError,
+    NotCognitoUserError,
+    ResolverNotFoundError,
+    SchemaError,
+)
 from .events import (
     AppSyncEvent,
     AppSyncInfo,
@@ -26,12 +34,15 @@ __all__ = [
     "AppSyncInfo",
     "AppSyncRequest",
     "ArgumentError",
+    "CognitoDevice",
     "CognitoIdentity",
+    "CognitoUser",
     "GraphQLApiError",
     "IamIdentity",
     "Identity",
     "LambdaIdentity",
     "NameConverter",
+    "NotCognitoUserError",
     "OidcIdentity",
     "PreviousResult",
     "ResolverNotFoundError",

@@ -8,6 +8,8 @@ import pytest
 from pynamo.api import (
     AppSyncEvent,
     ArgumentError,
+    CognitoUser,
+    NotCognitoUserError,
     ResolverNotFoundError,
     Router,
     SchemaError,
@@ -84,6 +86,10 @@ def router() -> Router:
     def whoami(event: AppSyncEvent) -> str:
         identity: Any = event["identity"]
         return identity["username"]
+
+    @router.query()
+    def my_pool(user: CognitoUser) -> str:
+        return f"{user.username} in {user.user_pool_id} ({user.region})"
 
     return router
 
@@ -230,6 +236,26 @@ def test_event_is_passed_to_its_parameter(router):
     result = router(_event("Query", "whoami", {}, [], identity={"username": "ada"}))
 
     assert result == "ada"
+
+
+def test_cognito_user_is_passed_to_its_parameter(router):
+    identity = {
+        "sub": "s1",
+        "issuer": "https://cognito-idp.eu-west-2.amazonaws.com/eu-west-2_Pool",
+        "username": "ada",
+        "claims": {},
+        "sourceIp": [],
+        "defaultAuthStrategy": "ALLOW",
+        "groups": None,
+    }
+    result = router(_event("Query", "myPool", {}, [], identity=identity))
+
+    assert result == "ada in eu-west-2_Pool (eu-west-2)"
+
+
+def test_cognito_user_requires_a_cognito_caller(router):
+    with pytest.raises(NotCognitoUserError):
+        router(_event("Query", "myPool", {}, [], identity=None))
 
 
 def test_unknown_field(router):

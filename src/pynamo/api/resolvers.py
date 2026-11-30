@@ -1,8 +1,9 @@
 """Functions registered as fields of the `Query` and `Mutation` types.
 
 A `Resolver` records a function and how it appears in the schema. Its parameters are
-the field's GraphQL arguments, except one annotated `AppSyncEvent`, which is passed the
-invoking event instead. Annotations are resolved on first use rather than when the
+the field's GraphQL arguments, except those annotated with an injected type, which are
+built from the invoking event instead: `AppSyncEvent` is passed the event itself, and
+`CognitoUser` the Cognito user calling the API. Annotations are resolved on first use rather than when the
 function is registered, so they can reference classes defined after it.
 """
 
@@ -13,11 +14,18 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal, NamedTuple
 
+from .cognito import CognitoUser
 from .errors import SchemaError
 from .events import AppSyncEvent
 
 type Operation = Literal["Query", "Mutation"]
 """The root type a resolver is a field of."""
+
+_INJECTED: dict[Any, Callable[[AppSyncEvent], Any]] = {
+    AppSyncEvent: lambda event: event,
+    CognitoUser: CognitoUser.from_event,
+}
+"""Each type passed to a parameter from the event, with how it's built from the event."""
 
 
 class Argument(NamedTuple):
@@ -85,20 +93,32 @@ class Resolver:
         return parameters
 
     @functools.cached_property
-    def event_parameter(self) -> str | None:
-        """The name of the parameter that is passed the `AppSyncEvent`, if any.
+    def injected(self) -> dict[str, Callable[[AppSyncEvent], Any]]:
+        """The parameters built from the event rather than passed as arguments.
+
+        Returns:
+            How to build each parameter's value from the event, by parameter name
 
         Raises:
-            SchemaError: If more than one parameter is annotated `AppSyncEvent`
+            SchemaError: If more than one parameter is annotated with the same
+                injected type
         """
-        names = [
-            name for name in self._parameters if self._hints.get(name) is AppSyncEvent
-        ]
-        if len(names) > 1:
-            raise SchemaError(
-                f"Resolver {self.name!r} has more than one AppSyncEvent parameter"
-            )
-        return names[0] if names else None
+        injected = {}
+        for injected_type, build in _INJECTED.items():
+            names = [
+                name
+                for name in self._parameters
+                if self._hints.get(name) is injected_type
+            ]
+            # Each injected type may be asked for once, as a second copy is redundant
+            if len(names) == 1:
+                injected[names[0]] = build
+            elif names:
+                raise SchemaError(
+                    f"Resolver {self.name!r} has more than one "
+                    f"{injected_type.__name__} parameter"
+                )
+        return injected
 
     @functools.cached_property
     def arguments(self) -> dict[str, Argument]:
@@ -109,8 +129,8 @@ class Resolver:
         """
         arguments = {}
         for name, parameter in self._parameters.items():
-            # The event parameter is supplied by the router, not the caller
-            if name == self.event_parameter:
+            # Injected parameters are built by the router, not passed by the caller
+            if name in self.injected:
                 continue
             if name not in self._hints:
                 raise SchemaError(
