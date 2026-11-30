@@ -124,6 +124,31 @@ def me(event: AppSyncEvent) -> User:
     return User.get({"user_id": identity["sub"]})
 ```
 
+## The Cognito user
+
+For APIs authorised by a Cognito user pool, a parameter annotated `CognitoUser` is passed
+the caller, built from the event's identity, instead of the whole event. It has the
+user's `sub`, `username`, `groups` and token `claims`, and the `user_pool_id` and
+`region` of their pool. A resolver may ask for both the event and the user. Callers not
+signed in with a user pool, such as API key or IAM callers, raise `NotCognitoUserError`.
+
+```python
+@router.mutation()
+def forget_other_devices(user: CognitoUser, keep: str) -> int:
+    """Forget every device the user has signed in on except one."""
+    others = [device for device in user.devices() if device.key != keep]
+    for device in others:
+        device.forget()
+    return len(others)
+```
+
+`user.devices()` lists the devices the pool tracks for the user as `CognitoDevice`s, with
+their `key`, `name`, `attributes`, `remembered` status and timestamps. A device can be
+forgotten with `forget()`, or marked remembered or not with `set_remembered()`. Device
+tracking must be turned on for the user pool, and the Lambda function needs the
+`cognito-idp:AdminListDevices`, `cognito-idp:AdminForgetDevice` and
+`cognito-idp:AdminUpdateDeviceStatus` permissions on it.
+
 ## Combining routers
 
 Routers can be split across modules and combined with `include_router`, which copies
@@ -161,6 +186,8 @@ read from what those resolvers return.
   return annotation. Raised when registering or building the schema.
 - `ResolverNotFoundError`: an event names a field with no resolver.
 - `ArgumentError`: an event's arguments are missing or invalid.
+- `NotCognitoUserError`: a resolver asks for a `CognitoUser`, but the caller isn't
+  signed in with a Cognito user pool. It's also a `PermissionError`.
 
 Exceptions raised by resolvers aren't caught. AppSync reports any exception to the
 client with its class name as the `errorType`.

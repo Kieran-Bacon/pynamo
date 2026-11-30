@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.1.0b5] - 2026-11-30
+
+### Added
+
+- `pynamo.api.CognitoUser`: a resolver parameter annotated `CognitoUser` is passed the Cognito user pool user calling the API, built from the event's identity, instead of being a GraphQL argument. It has the user's `sub`, `username`, `groups` and token `claims`, and their pool's `user_pool_id` and `region`. Callers not signed in with a user pool raise the new `NotCognitoUserError`, which is also a `PermissionError`.
+
+- Device management for Cognito users: `CognitoUser.devices()` lists the devices the pool tracks for the user as `CognitoDevice`s, which can be forgotten with `forget()` or marked remembered with `set_remembered()`. These use Cognito's admin APIs, so the Lambda function needs the `cognito-idp:AdminListDevices`, `cognito-idp:AdminForgetDevice` and `cognito-idp:AdminUpdateDeviceStatus` permissions on the pool.
+
+- `mypy-boto3-cognito-idp` is a new dependency, for the typed Cognito client.
+
 ## [0.1.0b4] - 2026-11-28
 
 ### Added

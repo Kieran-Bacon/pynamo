@@ -23,3 +23,11 @@ class ResolverNotFoundError(GraphQLApiError):
 
 class ArgumentError(GraphQLApiError):
     """An event's arguments don't match the resolver's signature."""
+
+
+class NotCognitoUserError(GraphQLApiError, PermissionError):
+    """A resolver asked for a `CognitoUser`, but the caller isn't signed in with Cognito.
+
+    Raised for callers authorised by an API key, IAM, OpenID Connect or a Lambda
+    authoriser, which have no user pool user to build.
+    """
