@@ -2,6 +2,7 @@
 
 import datetime
 import uuid
+from typing import Any
 from unittest.mock import Mock
 
 import pydantic
@@ -9,14 +10,26 @@ import pytest
 
 from pynamo.models import DynamoModel, single_table_indexes
 from pynamo.types import (
+    UUID,
+    UUID1,
+    UUID3,
     UUID4,
+    UUID5,
+    UUID6,
+    UUID7,
+    UUID8,
     Datetime,
     DatetimeNow,
     Email,
     Id,
     Telephone,
     UKAddress,
+    UUID1Default,
     UUID4Default,
+    UUID6Default,
+    UUID7Default,
+    UUID8Default,
+    UUIDDefault,
 )
 
 # Two hours ahead of UTC, so conversion to UTC is visible
@@ -86,6 +99,81 @@ def test_uuid4_is_made_canonical(value: str):
 def test_uuid4_rejects_other_values(value: str):
     with pytest.raises(pydantic.ValidationError):
         Record(record_id=value)
+
+
+# A sample value of each UUID version the stdlib can make, by version
+_NAMESPACE = uuid.NAMESPACE_DNS
+_SAMPLES = {
+    1: uuid.uuid1(),
+    3: uuid.uuid3(_NAMESPACE, "example.com"),
+    4: uuid.uuid4(),
+    5: uuid.uuid5(_NAMESPACE, "example.com"),
+    6: uuid.uuid6(),
+    7: uuid.uuid7(),
+    8: uuid.uuid8(),
+}
+
+# Each versioned type, and its defaulting variant where it has one, by version
+_VERSIONED = {1: UUID1, 3: UUID3, 4: UUID4, 5: UUID5, 6: UUID6, 7: UUID7, 8: UUID8}
+_DEFAULTING = {
+    1: UUID1Default,
+    4: UUID4Default,
+    6: UUID6Default,
+    7: UUID7Default,
+    8: UUID8Default,
+}
+
+
+@pytest.mark.parametrize("version", _VERSIONED)
+def test_versioned_uuid_accepts_its_version_in_canonical_form(version: int):
+    adapter = pydantic.TypeAdapter(_VERSIONED[version])
+    sample = _SAMPLES[version]
+    assert adapter.validate_python(str(sample).upper()) == str(sample)
+    assert adapter.validate_python(sample.hex) == str(sample)
+
+
+@pytest.mark.parametrize("version", _VERSIONED)
+def test_versioned_uuid_rejects_other_versions(version: int):
+    adapter = pydantic.TypeAdapter(_VERSIONED[version])
+    for other, sample in _SAMPLES.items():
+        if other == version:
+            continue
+        with pytest.raises(pydantic.ValidationError, match=f"version {version}"):
+            adapter.validate_python(str(sample))
+
+
+@pytest.mark.parametrize("version", _DEFAULTING)
+def test_defaulting_uuid_generates_its_version(version: int):
+    model = pydantic.create_model("Generated", value=_DEFAULTING[version])
+    first, second = model().model_dump()["value"], model().model_dump()["value"]
+    assert first != second
+    assert uuid.UUID(first).version == version
+
+
+@pytest.mark.parametrize("annotation", [*_VERSIONED.values(), UUID])
+def test_non_defaulting_uuids_have_no_default(annotation: Any):
+    model = pydantic.create_model("Required", value=annotation)
+    with pytest.raises(pydantic.ValidationError, match="Field required"):
+        model()
+
+
+@pytest.mark.parametrize("sample", _SAMPLES.values())
+def test_uuid_accepts_any_version_in_canonical_form(sample: uuid.UUID):
+    adapter = pydantic.TypeAdapter(UUID)
+    assert adapter.validate_python(str(sample).upper()) == str(sample)
+
+
+@pytest.mark.parametrize("value", ["not-a-uuid", ""])
+def test_uuid_rejects_non_uuid_text(value: str):
+    with pytest.raises(pydantic.ValidationError):
+        pydantic.TypeAdapter(UUID).validate_python(value)
+
+
+def test_uuid_default_generates_version_4():
+    model = pydantic.create_model("Generated", value=UUIDDefault)
+    first, second = model().model_dump()["value"], model().model_dump()["value"]
+    assert first != second
+    assert uuid.UUID(first).version == 4
 
 
 class Reference(pydantic.BaseModel):

@@ -114,6 +114,6 @@ The three subpackages share models but don't depend on each other:
 - [Models](https://aws-pynamo.readthedocs.io/en/latest/models/): defining models and their keys, reading and writing them with `get`, `query`, `scan`, `put`, `update`, `delete` and `remove`, and querying several models at once with `DynamoCollection`.
 - [GraphQL API](https://aws-pynamo.readthedocs.io/en/latest/api/): registering resolvers, how Python types map to GraphQL, and deploying the router to AppSync.
 - [Streams](https://aws-pynamo.readthedocs.io/en/latest/streams/): registering change handlers, how a change finds its handler, and how failures and timeouts are retried.
-- [Types](https://aws-pynamo.readthedocs.io/en/latest/types/): shared field types that are safe to store, such as `Datetime`, `UUID4`, `Email` and `UKAddress`.
+- [Types](https://aws-pynamo.readthedocs.io/en/latest/types/): shared field types that are safe to store, such as `Datetime`, `UUID`, `UUID4`, `Email` and `UKAddress`.
 - [API reference](https://aws-pynamo.readthedocs.io/en/latest/reference/models/): every public class and function, generated from the docstrings.
 - [Considerations](https://aws-pynamo.readthedocs.io/en/latest/CONSIDERATIONS/): the limitations and quirks of each part.

@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.1.0b7] - 2026-12-01
+
+### Added
+
+- `pynamo.types.UUID`, a UUID of any version, and `UUIDDefault`, which defaults to a new version 4 UUID, for fields that are UUIDs without a fixed version.
+
+- `pynamo.types.UUID1`, `UUID3`, `UUID5`, `UUID6`, `UUID7` and `UUID8`, validated like `UUID4`, with `UUID1Default`, `UUID6Default`, `UUID7Default` and `UUID8Default` generating new values. Versions 3 and 5 are made from a namespace and name, so they have no default.
+
+- Every UUID type is published as the GraphQL `ID` scalar.
+
 ## [0.1.0b6] - 2026-11-30
 
 ### Added
