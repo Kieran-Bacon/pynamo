@@ -5,7 +5,8 @@ annotations map to GraphQL types as follows:
 
 - `str`, `int`, `float` and `bool` map to the built-in scalars, and `Decimal` to
   `Float`.
-- `pynamo.types.Id` and `pynamo.types.UUID4` map to `ID`.
+- `pynamo.types.Id`, `pynamo.types.UUID` and the versioned UUID types, such as
+  `pynamo.types.UUID4`, map to `ID`.
 - `datetime`, `date` and `time` map to `AWSDateTime`, `AWSDate` and `AWSTime`, and
   `dict` to `AWSJSON`.
 - `list`, `set` and `frozenset` map to lists.
@@ -70,7 +71,7 @@ from graphql.language import (
 )
 
 from ..models import Page
-from ..types import UUID4, Id
+from ..types import UUID, UUID1, UUID3, UUID4, UUID5, UUID6, UUID7, UUID8, Id
 from .auth import AuthDirective, FieldAuth
 from .docstrings import parse_docstring
 from .errors import SchemaError
@@ -108,6 +109,9 @@ type _NamedType = (
     GraphQLScalarType | GraphQLEnumType | GraphQLObjectType | GraphQLInputObjectType
 )
 """A named GraphQL type this module creates or uses."""
+
+# The identifier aliases published as `ID`; their `...Default` variants unwrap to these
+_IDENTIFIERS = frozenset((Id, UUID, UUID1, UUID3, UUID4, UUID5, UUID6, UUID7, UUID8))
 
 # The only `Page` fields published; `errors` holds raw items and validation errors
 _PAGE_FIELDS = ("items", "token")
@@ -171,7 +175,7 @@ def unwrap_annotation(annotation: Any) -> Unwrapped:
             # Metadata such as pydantic constraints doesn't affect the GraphQL type
             annotation = typing.get_args(annotation)[0]
         elif isinstance(annotation, TypeAliasType):
-            identifier = identifier or annotation is UUID4 or annotation is Id
+            identifier = identifier or annotation in _IDENTIFIERS
             annotation = annotation.__value__
         elif typing.get_origin(annotation) is UnionType:
             members = typing.get_args(annotation)

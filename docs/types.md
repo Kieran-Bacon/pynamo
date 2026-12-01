@@ -41,13 +41,25 @@ A timezone-aware `datetime`, converted to UTC when it's validated and stored as 
 
 A `Datetime` that defaults to the time the model is constructed, for fields such as `created`.
 
-## `UUID4`
+## `UUID` and `UUIDDefault`
 
-A version 4 UUID, stored as text. A value given to it must be a version 4 UUID, and is rewritten in lowercase hyphenated form, so one ID always builds one key. It has no default, so leaving it out is an error; for an optional ID, write `UUID4 | None = None`. In GraphQL it's an `ID`.
+A UUID of any version, stored as text, for fields that hold UUIDs without caring which version. A value is rewritten in lowercase hyphenated form, so one ID always builds one key. It has no default, so leaving it out is an error; for an optional ID, write `UUID | None = None`. `UUIDDefault` defaults to a new random (version 4) UUID. In GraphQL both are an `ID`.
 
-## `UUID4Default`
+## `UUID1` to `UUID8`
 
-A `UUID4` that defaults to a new random UUID, for a record's own ID.
+UUIDs of one version, stored as text like `UUID`. A value given to one must be a UUID of that version. None has a default; their `...Default` variants generate a new value where one can be made from nothing:
+
+| Type | Version | Default variant |
+| --- | --- | --- |
+| `UUID1` | Time and MAC address | `UUID1Default` |
+| `UUID3` | MD5 hash of a namespace and name | None |
+| `UUID4` | Random | `UUID4Default` |
+| `UUID5` | SHA-1 hash of a namespace and name | None |
+| `UUID6` | Time and MAC address, ordered by time | `UUID6Default` |
+| `UUID7` | Unix time and random bits, ordered by time | `UUID7Default` |
+| `UUID8` | Custom; random by default | `UUID8Default` |
+
+`UUID7` sorts in the order it was made, so it suits a sort key where newer items should come last. There's no `UUID2`, as Python can't make version 2 UUIDs. In GraphQL each is an `ID`.
 
 ## `Id`
 

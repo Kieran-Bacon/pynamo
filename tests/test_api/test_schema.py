@@ -14,7 +14,19 @@ from pynamo.api.auth import FieldAuth
 from pynamo.api.resolvers import Resolver
 from pynamo.api.schema import build_schema, print_sdl
 from pynamo.models import DynamoModel, Page, single_table_indexes
-from pynamo.types import UUID4, Datetime, Email, Id, UKAddress, UUID4Default
+from pynamo.types import (
+    UUID,
+    UUID4,
+    UUID5,
+    UUID7,
+    Datetime,
+    Email,
+    Id,
+    UKAddress,
+    UUID4Default,
+    UUID7Default,
+    UUIDDefault,
+)
 
 
 class Post(DynamoModel):
@@ -182,6 +194,11 @@ def test_identifier_types_map_to_id():
         owner_id: UUID4Default
         group_id: UUID4Default | None = None
         member_ids: list[UUID4Default] = []
+        any_id: UUID
+        any_default_id: UUIDDefault
+        named_id: UUID5 | None = None
+        event_id: UUID7
+        trace_ids: list[UUID7Default] = []
         name: str
 
     def account(account_id: UUID4, reference: Id | None = None) -> Account:
@@ -196,6 +213,11 @@ def test_identifier_types_map_to_id():
     assert "ownerId: ID!" in sdl
     assert "groupId: ID\n" in sdl
     assert "memberIds: [ID!]!" in sdl
+    assert "anyId: ID!" in sdl
+    assert "anyDefaultId: ID!" in sdl
+    assert "namedId: ID\n" in sdl
+    assert "eventId: ID!" in sdl
+    assert "traceIds: [ID!]!" in sdl
     assert "name: String!" in sdl
     assert "account(accountId: ID!, reference: ID): Account!" in sdl
 
