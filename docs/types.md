@@ -1,6 +1,6 @@
 # Types
 
-`pynamo.types` holds field types and small sub-models that come up in most applications. Each one is safe to write to DynamoDB as pydantic dumps it, so a model built from them can be `put` without converting its attributes first, and each maps to a GraphQL scalar in [`pynamo.api`](api.md).
+`pynamo.types` holds field types and small sub-models that come up in most applications. Each one is safe to write to DynamoDB as pydantic dumps it, so a model built from them can be `put` without converting its attributes first, and each maps to a GraphQL scalar in [`pynamo.api`](api.md). A value that breaks a type's rules raises `pydantic.ValidationError` when the model is built, as any invalid field does; in a resolver's arguments it raises `ArgumentError`.
 
 ```python
 from pynamo.models import DynamoModel, single_table_indexes
@@ -67,7 +67,7 @@ An identifier with no fixed format, for IDs that come from somewhere else, such 
 
 ## `Email` and `Telephone`
 
-Strings checked for their basic shape. An `Email` is `local@domain.tld`, and a `Telephone` is 6 to 20 digits, spaces, brackets and dashes with an optional leading `+`. The patterns are simple, to avoid extra dependencies, so they accept addresses and numbers that don't exist.
+Strings checked for their basic shape. An `Email` is `local@domain.tld`, and a `Telephone` is 6 to 20 digits, spaces, brackets and dashes with an optional leading `+`. The patterns are simple, so they accept addresses and numbers that don't exist.
 
 ## `UKAddress`
 

@@ -12,7 +12,9 @@ All notable changes to this project are documented in this file.
 
 ### Changed
 
-- The Considerations page is merged into the guides: each limitation is now described beside the feature it affects, or in a Considerations section at the end of the models guide.
+- `DynamoModel.query`, `DynamoModel.scan`, their `*_pages` forms and `DynamoCollection` raise `ValueError` when DynamoDB rejects a request, with boto3's `ClientError` as its `__cause__`, as `get`, `put`, `delete`, `remove` and `update` already did. This is a breaking change for code catching `ClientError` from them.
+
+- The Considerations page is merged into the guides: each limitation is now described beside the feature it affects, or in a Considerations section at the end of the models guide. The guides now describe how each part reports errors, and leave out implementation details.
 
 ## [0.1.0b8] - 2026-12-17
 

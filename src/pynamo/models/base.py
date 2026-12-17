@@ -200,7 +200,13 @@ class DynamoModel(pydantic.BaseModel):
         Returns:
             The request's page, with valid items attached to `table` and checkpointed
         """
-        response = operation(**request)
+        # Report a rejected request as a ValueError, as the other table methods do
+        try:
+            response = operation(**request)
+        except botocore.exceptions.ClientError as exc:
+            raise ValueError(
+                f"Validation error on table={table} - {exc.response['Error']['Code']} {exc.response['Error']['Message']}"
+            ) from exc
 
         # Load each item as an attached, checkpointed model, collecting any failures
         items: list[Self] = []
@@ -793,7 +799,8 @@ class DynamoModel(pydantic.BaseModel):
 
         Raises:
             ValueError: If there is no table, `limit` isn't positive, the index doesn't
-                exist, or a partition key value is missing or a comparator
+                exist, a partition key value is missing or a comparator, or DynamoDB
+                rejects the request
             TypeError: If `values` names an attribute the model doesn't have
         """
         table, request = cls._query_request(
@@ -836,7 +843,8 @@ class DynamoModel(pydantic.BaseModel):
 
         Raises:
             ValueError: If there is no table, `limit` isn't positive, the index doesn't
-                exist, or a partition key value is missing or a comparator
+                exist, a partition key value is missing or a comparator, or DynamoDB
+                rejects the request
             TypeError: If `values` names an attribute the model doesn't have
         """
         table, request = cls._query_request(
@@ -878,8 +886,8 @@ class DynamoModel(pydantic.BaseModel):
             start_token: A page's token to resume the scan from
 
         Raises:
-            ValueError: If there is no table, `limit` isn't positive or the index
-                doesn't exist
+            ValueError: If there is no table, `limit` isn't positive, the index doesn't
+                exist, or DynamoDB rejects the request
             TypeError: If `values` names an attribute the model doesn't have
         """
         table, request = cls._scan_request(
@@ -917,8 +925,8 @@ class DynamoModel(pydantic.BaseModel):
             start_token: A page's token to resume the scan from
 
         Raises:
-            ValueError: If there is no table, `limit` isn't positive or the index
-                doesn't exist
+            ValueError: If there is no table, `limit` isn't positive, the index doesn't
+                exist, or DynamoDB rejects the request
             TypeError: If `values` names an attribute the model doesn't have
         """
         table, request = cls._scan_request(

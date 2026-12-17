@@ -54,9 +54,8 @@ Handlers are plain functions, called one record at a time in batch order. `async
 
 A single table holds many item types, so each change has to be matched to a model. For each record, the handler:
 
-1. Decodes the DynamoDB change from the Kinesis record and converts its images from DynamoDB's typed JSON to Python values.
-2. Validates the old image, or the new image for an `INSERT`, against each model registered for the event, in registration order. The first model that validates is chosen.
-3. Validates the other image as the same model, and calls the function registered for that model and event.
+1. Validates the old image, or the new image for an `INSERT`, against each model registered for the event, in registration order. The first model that validates is chosen.
+2. Validates the other image as the same model, and calls the function registered for that model and event.
 
 Models are matched by validation, not by key, so a model can accept another item type's changes when its fields are a subset of the other's, or when lax conversions let the other's values through. Register the more specific model first, and give item types a required field the others lack. Generated key attributes such as `PK` and `SK` can't tell models apart, because pydantic ignores attributes a model doesn't declare.
 
@@ -103,10 +102,10 @@ A failed invocation is retried from the start of the batch, and a timeout from t
 
 An unmatched change fails the whole invocation, and Lambda retries the batch until the record succeeds or expires from the stream, so records behind it on the same shard wait until then. Register a handler for every item type and event the table produces, or limit retries on the event source mapping with `MaximumRetryAttempts` and `BisectBatchOnFunctionError`.
 
-The timeout is scheduled with `signal.alarm`, which replaces any other `SIGALRM` handler while the batch runs. Where `SIGALRM` doesn't exist, such as on Windows, there's no timeout handling; Lambda runs on Linux, so this only affects local runs.
+The timeout is raised as `LambdaTimeoutException` inside whatever handler is running, so a handler that catches every `Exception` must re-raise it; one that swallows it lets processing carry on until Lambda kills the invocation, and the whole batch is retried. The timeout is scheduled with `signal.alarm`, which replaces any other `SIGALRM` handler while the batch runs. Where `SIGALRM` doesn't exist, such as on Windows, there's no timeout handling; Lambda runs on Linux, so this only affects local runs.
 
 ## Errors
 
 - `HandlerNotFoundError`: a change has no handler for its event, no registered model accepts it, or it carries no item images.
 - `UnhandledUserCodeException`: a handler raised while `raise_on_error` was set. The handler's exception is its `__cause__`.
-- `LambdaTimeoutException`: raised internally when the invocation is about to time out, and caught by `lambda_handler`, which reports the unfinished record for retry.
+- `LambdaTimeoutException`: raised in the running handler one second before the invocation times out. `lambda_handler` catches it and reports the unfinished record for retry, so it only reaches your code inside a handler.

@@ -119,8 +119,7 @@ class User(DynamoModel):
 
 Input types only have the model's fields.
 
-Results are encoded from AppSync's `selectionSetList`, so properties the request didn't
-select never run. Every selected property runs once per object, so a property that
+Only the properties a request selects are run, and each runs once per object, so a property that
 queries DynamoDB in a list of `n` items makes `n` queries.
 
 Values are converted for JSON: `Decimal` fields are returned as floats, and inside
@@ -236,16 +235,14 @@ given it in `user_pools` (see [Authorisation](#authorisation)). An `IamCaller` h
 identity pool details if its credentials came from one. A resolver may ask for the
 event and a caller together.
 
-Callers are recognised by their identity's keys: one with an `issuer` and a `username`
-is a Cognito user, and one with an `accountId` and `userArn` an IAM caller. Any other
-caller, such as one using an API key, OpenID Connect or a Lambda authoriser, is neither:
-it's refused by every `auth` mode, and raises `UnsupportedCallerError` for a `Caller`
+A caller using an API key, OpenID Connect or a Lambda authoriser is neither: it's
+refused by every `auth` mode, and raises `UnsupportedCallerError` for a `Caller`
 parameter. A Cognito user's `groups` and `claims` come from their token, so they're as
 of when it was issued, not fresh from the pool.
 
 Each injected type, `AppSyncEvent`, `CognitoUser`, `IamCaller` and `Caller`, may be asked
-for once; a second parameter of the same type raises `SchemaError`. They're recognised
-by their exact annotation, so `CognitoUser | None`, `CognitoUser | IamCaller` written out
+for once; a second parameter of the same type raises `SchemaError`. The annotation must
+be exactly one of these types, so `CognitoUser | None`, `CognitoUser | IamCaller` written out
 rather than `Caller`, or an `Annotated` `CognitoUser`, is treated as a GraphQL argument,
 and building the schema fails. A resolver serving callers who may not be signed in
 should take the `AppSyncEvent` and check its `identity`.
@@ -292,9 +289,9 @@ plain `CognitoUser` isn't checked; its `record` is whatever was attached, or Non
 `CognitoUser[Staff]` counts as a `CognitoUser`, so a resolver can't ask for both.
 
 Only Cognito users carry a record: attaching one for another caller raises
-`NotCognitoUserError`. Attaching another record replaces the first. `request.caller` is
-built before middleware runs, so it doesn't carry the record; resolvers are passed a
-copy of the user that does.
+`NotCognitoUserError`. Attaching another record replaces the first. Inside middleware,
+read the record attached so far from `request.record`: `request.caller` doesn't carry
+it, only the user passed to the resolver does.
 
 ### Devices
 
@@ -313,9 +310,7 @@ their `key`, `name`, `attributes`, `remembered` status and timestamps. A device 
 forgotten with `forget()`, or marked remembered or not with `set_remembered()`. Device
 tracking must be turned on for the user pool, or `devices()` returns nothing.
 
-AppSync passes either the user's ID token or access token, depending on the client, and
-Cognito's own-device APIs need the access token, so devices are managed with the admin
-APIs instead. The Lambda function needs the `cognito-idp:AdminListDevices`,
+Devices are managed with Cognito's admin APIs, so the Lambda function needs the `cognito-idp:AdminListDevices`,
 `cognito-idp:AdminForgetDevice` and `cognito-idp:AdminUpdateDeviceStatus` permissions on
 the pool. Access is therefore controlled by the function's IAM role rather than the
 caller's token: a resolver can act on any user's devices if it builds a `CognitoUser`
@@ -528,9 +523,8 @@ def lambda_handler(event, context):
     return router(event, context)
 ```
 
-Each event is dispatched straight to the resolver for its field; the GraphQL query
-isn't parsed again. Only `Query` and `Mutation` fields are resolved: other fields are
-read from what those resolvers return, so attach the function to root fields only.
+Only `Query` and `Mutation` fields are resolved: other fields are read from what those
+resolvers return, so attach the function to root fields only.
 Subscriptions and AppSync's batch invoke (`BatchInvoke`) aren't supported.
 
 ### Generating the deployment files
@@ -553,8 +547,8 @@ enough in CI. Types and fields follow the order resolvers are registered in, so 
 files only change when the code does.
 
 In CI, `--check` writes nothing and exits with status 1 if either file is out of date,
-naming each one. The files are generated the same way on every run, end with a newline
-and are compared ignoring line endings, so only a real change fails the check.
+naming each one. The files are generated the same way on every run and compared
+ignoring line endings, so only a real change fails the check.
 `--no-auth-directives` leaves the directives out, as `sdl(include_auth_directives=False)`
 does. A router that can't be imported or published exits with status 2.
 
@@ -569,12 +563,12 @@ does. A router that can't be imported or published exits with status 2.
   doesn't allow.
 - `NotCognitoUserError`, `NotIamCallerError` and `UnsupportedCallerError`: a resolver
   asks for a `CognitoUser`, `IamCaller` or `Caller`, and the caller isn't one.
-- `CallerRecordError`: a resolver asks for a `CognitoUser[Staff]`, and the middleware
-  attached no `Staff` record.
+- `CallerRecordError`: a resolver asks for a `CognitoUser[Staff]`, and middleware
+  attached no record, or one that isn't a `Staff`.
 
 The authorisation and caller errors are also `PermissionError`s.
 
-Exceptions raised by resolvers, middleware, or the router's checks, aren't caught. The Lambda
+Exceptions raised by resolvers, middleware or the router's checks aren't caught. The Lambda
 runtime reports them with the exception's class name as the `errorType` and its message
 as the `errorMessage`, and AppSync passes both to the client. Subclass `GraphQLApiError`
 for the app's own errors, so their names describe the failure.

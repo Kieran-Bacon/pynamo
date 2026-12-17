@@ -72,7 +72,7 @@ Asset(asset_id="a1").put()  # Writes PK and SK, but not GSI1PK or GSI1SK
 
 Setting the attribute to `None` later, with `put` or `update`, removes the index's keys, and giving it a value writes them all again. There's no option to write the `None` instead. The primary index isn't sparse, as every item needs its key, so a `None` there is formatted into the key, e.g. `USER#None`.
 
-Querying a secondary index with `None` for an attribute builds a key like `BUILDING#None`, which only matches items written before indexes were sparse; those keep their old keys until they're written again. A column key holding `None` is dumped as `NULL`, which DynamoDB rejects for a key attribute, so use a template key for an optional attribute.
+Querying a secondary index with `None` for one of its attributes finds nothing, as no item is stored under such a key. A column key holding `None` is dumped as `NULL`, which DynamoDB rejects for a key attribute, so use a template key for an optional attribute.
 
 These rules are checked when the class is defined:
 
@@ -131,7 +131,8 @@ The checkpoint records the item as stored in the attached table, and it decides 
 - **With a checkpoint for the table:** `put` sends an `update_item` that sets only the
   attributes that changed, including any index keys built from them, and removes any
   that are gone. If nothing changed, nothing is sent. The update requires the item to
-  still exist, so a deleted item isn't recreated with only the changed attributes.
+  still exist, so a deleted item isn't recreated with only the changed attributes;
+  `put` raises `ValueError` instead.
 - **Otherwise:** `put` sends a `put_item` of the whole item, replacing any existing item
   with the same primary key.
 
@@ -301,11 +302,23 @@ Each page has:
 filtering, and stops at 1 MB read, so a page can hold fewer items than `limit`, even
 none, while its `token` says there are more. Follow the token, or use `query_pages` /
 `scan_pages`, when you need a full page or every item. pynamo doesn't fill a page to
-`limit` across requests, as that would need a token for an item part way through a
-response, which DynamoDB doesn't return.
+`limit` across requests.
 
 `query_pages` and `scan_pages` send each request only as the iterator reaches it, so a
 DynamoDB error is raised while iterating, not when the method is called.
+
+## Errors
+
+A mistake in a model's definition is raised when the class is defined, and a mistake in a call's arguments is raised before anything is sent to DynamoDB:
+
+- `TypeError`: the model has no `Meta` of its own, or `Meta` has an unknown setting; `query`, `scan` or `update` names an attribute the model doesn't have.
+- `ValueError`: an index definition is invalid; there's no table; a key mapping is missing an attribute or has one the key doesn't use; `limit` isn't positive; `update` has no changes or changes the primary key; `put` would change a checkpointed item's primary key.
+- `KeyError`: `get` or `update` finds no item with the key, or a column key attribute has no value. A `CollectionPage` raises it for a model that isn't in the collection.
+- `pydantic.ValidationError`: a value passed to `update` is invalid for its field, or the item `get` or `update` returns doesn't validate as the model.
+
+When DynamoDB rejects a request, every method, including `DynamoCollection`'s, raises `ValueError` with boto3's `ClientError`, holding DynamoDB's error code, as its `__cause__`. The `_pages` forms raise it while being iterated.
+
+Items that fail validation when read by `query` or `scan` aren't raised: they're returned in the page's `errors` (see [Pages](#pages)) and logged.
 
 ## Considerations
 
@@ -346,16 +359,15 @@ A key with no template, such as `PrimaryIndex(KeyPair("player_id"), KeyPair("poi
 
 ### Sort key ranges
 
-A comparator on a sort key attribute becomes a range on the key text, e.g. `Between("2024-01", "2024-03")` on `date` in `ORDER#{date}#{order_id}` becomes `BETWEEN 'ORDER#2024-01#' AND 'ORDER#2024-03#\U0010ffff'`. Bounds include both ends, as DynamoDB's `BETWEEN` does. When the attribute isn't the last in the key, the range reaches every key that continues past a matching value, by appending the highest code point. One-sided ranges (`GreaterThan`, `LessThan`, ...) are capped by the key text before the attribute, here `ORDER#`, so they don't read other item types in the partition. This means:
+A comparator on a sort key attribute becomes a range of key text. `Between("2024-01", "2024-03")` on `date` in `ORDER#{date}#{order_id}` matches every key from `ORDER#2024-01#` up to and including every key starting `ORDER#2024-03#`, whatever follows the date. Bounds include both ends, as DynamoDB's `BETWEEN` does. One-sided ranges (`GreaterThan`, `LessThan`, ...) stay within the keys that start with the text before the attribute, here `ORDER#`, so they don't read other item types in the partition. This means:
 
 - Key text sorts by character, so values only compare as expected when they sort that way as text: zero-padded numbers and ISO dates do, `9` and `10` don't. Use a format spec, such as `{n:010d}`, for numbers.
 - A value containing a character that sorts below the separator after it (e.g. `!` before `#`) can fall inside a range it doesn't match. No filter is added to remove it.
-- `LessThan` ends just below the bound by lowering its last character and appending the highest code point, so a key continuing with that code point would be missed. Real keys don't contain it.
 - A key that starts with an attribute, such as `{date}#...`, has no text to cap a one-sided range, so the range runs to the end of the partition.
 
 ### What `update` can't do
 
-- **Model validators aren't run.** Each value is validated against a copy of the model with only its fields and field validators, as `@model_validator`s need the whole model. Field validators that read other fields through `ValidationInfo.data` see none. The item DynamoDB returns is validated in full, but only after it's written.
+- **Model validators aren't run.** Each value is checked against its field's type and field validators only, as `@model_validator`s need the whole model. Field validators that read other fields through `ValidationInfo.data` see none. The item DynamoDB returns is validated in full, but only after it's written.
 - **Lists, sets, dicts and unions of models are replaced whole.** A mapping is a partial update only for a field whose type is a single pydantic model, optionally `| None`. To change part of a list, `get` the item, change it, and `put` it; `put` sends only the attributes that changed.
 - **Partial updates need the parent map to exist.** `{"identity": {"username": "new"}}` sets `identity.username`. If the stored `identity` is missing or `null`, DynamoDB rejects the path and `update` raises `ValueError`. Set the whole attribute with a model instance first.
 - **Index keys need every attribute of their index.** Changing an attribute a secondary index is built from rewrites every key of that index, and as indexes are sparse the item may be missing the others. Each attribute of the index therefore needs a plain value passed to `update`, or a primary key value, otherwise `update` raises `ValueError` before sending anything. So does a nested mapping or an `Increment` for an index attribute. A `None` value is the exception: it removes the index's keys without needing the others.
@@ -366,14 +378,14 @@ A comparator on a sort key attribute becomes a range on the key text, e.g. `Betw
 
 boto3 only accepts `int` and `Decimal` numbers and has no date or time type, so every value a model sends is converted first: written items (`put`, `update`), column key values (`get`, `remove`, `update`, `query`) and filter values and comparator operands (`query`, `scan`). Other types boto3 can't serialise make the request fail.
 
-- A `float` is stored as the `Decimal` of its shortest text (`repr`), so `0.1` is stored as `0.1`, and read back as a `float` by the field's validation. NaN and infinity are rejected by boto3.
+- A `float` is stored as it prints, so `0.1` is stored as `0.1` rather than its binary approximation, and read back as a `float` by the field's validation. NaN and infinity are rejected by boto3.
 - `datetime`, `date` and `time` values are stored as `isoformat()` text, and DynamoDB compares them as text, so naive and aware datetimes, or datetimes with different offsets, don't sort or match as their moments in time would. Use [`pynamo.types.Datetime`](types.md#datetime) to store every value in UTC.
 - Only what's sent is converted; `model_dump` still returns floats and datetimes.
 - Key templates format the original value, so format specs such as `{created:%Y-%m-%d}` apply. A datetime without a format spec, such as `{created}`, is written with `isoformat()`, e.g. `2026-01-02T03:04:05+00:00`, rather than `str()`'s space-separated form; a conversion such as `{created!s}` opts out. A comparator on a template key is formatted the same way. Column keys aren't templates, so they're stored as the field dump gives them.
 
 ### Subclassing a model
 
-Every model declares its own `Meta`, so a subclass of a model never silently reuses its parent's keys. The checked settings are kept on the model as `_meta`, and the declared `Meta` is left as a plain class. Type checkers such as ty type a nested class as that exact class, so redeclaring `Meta` in a subclass of a model is reported as an invalid override, which needs a `# ty: ignore[invalid-attribute-override]` on the subclass's `Meta`. Subclassing `DynamoModel` itself isn't affected.
+Every model declares its own `Meta`, so a subclass of a model never silently reuses its parent's keys. Type checkers such as ty type a nested class as that exact class, so redeclaring `Meta` in a subclass of a model is reported as an invalid override, which needs a `# ty: ignore[invalid-attribute-override]` on the subclass's `Meta`. Subclassing `DynamoModel` itself isn't affected.
 
 ### What's logged
 

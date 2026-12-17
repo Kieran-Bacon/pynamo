@@ -12,6 +12,7 @@ import operator
 from collections.abc import Generator, Iterator, Mapping, Sequence
 from typing import Any, cast
 
+import botocore.exceptions
 import pydantic
 from boto3.dynamodb.conditions import Attr, ConditionBase, Key
 from mypy_boto3_dynamodb.service_resource import Table
@@ -227,7 +228,13 @@ class DynamoCollection[T: DynamoModel]:
         Returns:
             The request's page, with valid items attached to `table` and checkpointed
         """
-        response = table.query(**request)
+        # Report a rejected request as a ValueError, as the models' methods do
+        try:
+            response = table.query(**request)
+        except botocore.exceptions.ClientError as exc:
+            raise ValueError(
+                f"Validation error on table={table} - {exc.response['Error']['Code']} {exc.response['Error']['Message']}"
+            ) from exc
 
         # Load each item as its attached, checkpointed model, collecting failures
         items: list[T] = []
@@ -347,8 +354,8 @@ class DynamoCollection[T: DynamoModel]:
 
         Raises:
             ValueError: If there is no table, `limit` isn't positive, a model doesn't
-                have the index, a partition key value is missing or a comparator, or
-                the models' partition keys differ
+                have the index, a partition key value is missing or a comparator, the
+                models' partition keys differ, or DynamoDB rejects the request
             TypeError: If a value isn't part of any model's partition key
         """
         table, request = self._request(
@@ -384,8 +391,8 @@ class DynamoCollection[T: DynamoModel]:
 
         Raises:
             ValueError: If there is no table, `limit` isn't positive, a model doesn't
-                have the index, a partition key value is missing or a comparator, or
-                the models' partition keys differ
+                have the index, a partition key value is missing or a comparator, the
+                models' partition keys differ, or DynamoDB rejects the request
             TypeError: If a value isn't part of any model's partition key
         """
         table, request = self._request(

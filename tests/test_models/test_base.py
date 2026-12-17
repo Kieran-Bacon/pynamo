@@ -3,6 +3,7 @@
 from typing import ClassVar
 from unittest.mock import Mock
 
+import botocore.exceptions
 import pytest
 
 from pynamo.models import DynamoModel, KeyPair, LocalIndex, single_table_indexes
@@ -608,3 +609,29 @@ def test_attached_and_given_tables_take_precedence_over_the_default(models, tabl
     attached.put_item.assert_called_once()
     item.put(given)
     given.put_item.assert_called_once()
+
+
+def _rejection(operation: str) -> botocore.exceptions.ClientError:
+    """Build the error boto3 raises when DynamoDB rejects an `operation` request."""
+    return botocore.exceptions.ClientError(
+        {"Error": {"Code": "ValidationException", "Message": "bad request"}}, operation
+    )
+
+
+@pytest.mark.parametrize(
+    ("method", "operation"),
+    [("query", "Query"), ("scan", "Scan")],
+)
+def test_a_rejected_read_is_a_value_error(order_model, table, method, operation):
+    rejection = _rejection(operation)
+    getattr(table, method).side_effect = rejection
+    values = {"customer_id": "c1"}
+
+    with pytest.raises(ValueError, match="ValidationException bad request") as raised:
+        getattr(order_model, method)(values, table=table)
+    assert raised.value.__cause__ is rejection
+
+    # The pages forms raise the same error once iterated
+    pages = getattr(order_model, f"{method}_pages")(values, table=table)
+    with pytest.raises(ValueError, match="ValidationException bad request"):
+        next(pages)
