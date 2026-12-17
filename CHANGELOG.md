@@ -10,6 +10,10 @@ All notable changes to this project are documented in this file.
 
 - Caller records: middleware attaches the caller's record with `request.attach_record(record)`, and a resolver asking for `CognitoUser[Staff]` (or `CognitoUser[Staff | ClientStaff]`) reads it as `user.record`, typed accordingly. A missing record, or one of another type, raises the new `CallerRecordError` before the resolver runs. `CognitoUser` without a type parameter behaves as before.
 
+### Changed
+
+- The Considerations page is merged into the guides: each limitation is now described beside the feature it affects, or in a Considerations section at the end of the models guide.
+
 ## [0.1.0b8] - 2026-12-17
 
 ### Changed

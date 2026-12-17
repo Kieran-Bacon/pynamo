@@ -35,7 +35,7 @@ customer = Customer(account_ref="ACME-0042", email="ada@example.com").put()
 
 ## `Datetime`
 
-A timezone-aware `datetime`, converted to UTC when it's validated and stored as an ISO 8601 string, e.g. `2026-01-02T03:04:05+00:00`. A naive datetime is rejected. Because every value is UTC, the text sorts in time order, so a `Datetime` can be used in a sort key template such as `"ORDER#{placed}"`, where it's written in the same form as the stored attribute. In GraphQL it's an `AWSDateTime`.
+A timezone-aware `datetime`, converted to UTC when it's validated and stored as an ISO 8601 string, e.g. `2026-01-02T03:04:05+00:00`. The offset it was given with is lost, so `12:00+02:00` is read back as `10:00+00:00`. A naive datetime is rejected rather than assumed to be UTC, as its moment in time is unknown. A plain `datetime` field is also stored as ISO 8601 text, but keeps the offset it was given, or none, so mixed offsets don't sort in time order. Because every value is UTC, the text sorts in time order, so a `Datetime` can be used in a sort key template such as `"ORDER#{placed}"`, where it's written in the same form as the stored attribute. In GraphQL it's an `AWSDateTime`.
 
 ## `DatetimeNow`
 
@@ -43,7 +43,7 @@ A `Datetime` that defaults to the time the model is constructed, for fields such
 
 ## `UUID` and `UUIDDefault`
 
-A UUID of any version, stored as text, for fields that hold UUIDs without caring which version. A value is rewritten in lowercase hyphenated form, so one ID always builds one key. It has no default, so leaving it out is an error; for an optional ID, write `UUID | None = None`. `UUIDDefault` defaults to a new random (version 4) UUID. In GraphQL both are an `ID`.
+A UUID of any version, for fields that hold UUIDs without caring which version. It holds a `str`, not a `uuid.UUID`, as DynamoDB and key templates need text. A value is rewritten in lowercase hyphenated form, so one ID always builds one key. It has no default, so leaving it out is an error; for an optional ID, write `UUID | None = None`. `UUIDDefault` defaults to a new random (version 4) UUID. In GraphQL both are an `ID`.
 
 ## `UUID1` to `UUID8`
 
@@ -59,16 +59,16 @@ UUIDs of one version, stored as text like `UUID`. A value given to one must be a
 | `UUID7` | Unix time and random bits, ordered by time | `UUID7Default` |
 | `UUID8` | Custom; random by default | `UUID8Default` |
 
-`UUID7` sorts in the order it was made, so it suits a sort key where newer items should come last. There's no `UUID2`, as Python can't make version 2 UUIDs. In GraphQL each is an `ID`.
+`UUID7` sorts in the order it was made, so it suits a sort key where newer items should come last. Versions 1 and 6 hold the time they were made and, by default, the generating host's MAC address, so prefer `UUID7` for time-ordered IDs shown to clients. `UUID3` and `UUID5` are hashes of a namespace and a name the model doesn't know, so build them with `uuid.uuid3()` or `uuid.uuid5()`. There's no `UUID2`, as Python can't make or tell apart version 2 UUIDs; `UUID` accepts them. In GraphQL each is an `ID`.
 
 ## `Id`
 
-An identifier with no fixed format, for IDs that come from somewhere else, such as another system's reference or a slug. It must be non-empty and can't contain whitespace or `#`, the separator used in key templates. It has no default. In GraphQL it's an `ID`.
+An identifier with no fixed format, for IDs that come from somewhere else, such as another system's reference or a slug. It must be non-empty and can't contain whitespace or `#`, the separator used in key templates, as an `Id` holding one could make two keys look alike, e.g. `ORDER#a#b`. Use `str` for identifiers that need either. It has no default. In GraphQL it's an `ID`.
 
 ## `Email` and `Telephone`
 
-Strings checked for their basic shape. An `Email` is `local@domain.tld`, and a `Telephone` is 6 to 20 digits, spaces, brackets and dashes with an optional leading `+`.
+Strings checked for their basic shape. An `Email` is `local@domain.tld`, and a `Telephone` is 6 to 20 digits, spaces, brackets and dashes with an optional leading `+`. The patterns are simple, to avoid extra dependencies, so they accept addresses and numbers that don't exist.
 
 ## `UKAddress`
 
-A UK postal address, stored as a map: `line_1`, an optional `line_2`, `town`, an optional `county` and `postcode`.
+A UK postal address, stored as a map: `line_1`, an optional `line_2`, `town`, an optional `county` and `postcode`. The postcode isn't checked against the postcode format.
