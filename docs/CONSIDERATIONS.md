@@ -92,6 +92,12 @@ A comparator on a sort key attribute becomes a range on the key text, e.g. `Betw
 - `LessThan` ends just below the bound by lowering its last character and appending the highest code point, so a key continuing with that code point would be missed. Real keys don't contain it.
 - A key that starts with an attribute, such as `{date}#...`, has no text to cap a one-sided range, so the range runs to the end of the partition.
 
+### `query` and `scan` return one request's page
+
+`query` and `scan` (and `DynamoCollection.query`) send a single DynamoDB request and return its page. DynamoDB applies `Limit` before filtering, and stops at 1 MB read, so a page can hold fewer items than `limit`, even none, while its `token` says there are more. Callers that need a full page or every item should follow the token, or use `query_pages` / `scan_pages`, which keep requesting until DynamoDB has no more. Filling a page to `limit` across requests was left out: it would need the token of an item part way through a response, which DynamoDB doesn't return.
+
+`query_pages` and `scan_pages` check their arguments when called, but send each request only as the iterator reaches it, so a DynamoDB error is raised while iterating.
+
 ### `DynamoCollection` matches items to models by key prefix
 
 A `DynamoCollection` decides which model an item is by the literal text at the start of each model's primary key templates. Models whose prefixes overlap, such as `POST#{post_id}` and `POST#DRAFT#{draft_id}`, can't be in the same collection, even when the full templates could tell the items apart. A model whose primary key templates both start with a field has no prefixes, so it overlaps every other model. A type attribute stored on each item would lift this limit, at the cost of changing what `put` writes and not working for items already stored.
@@ -106,7 +112,7 @@ The item filter checks every model's partition and sort key prefixes, even thoug
 
 ### Logs include primary keys and, at `DEBUG`, item contents
 
-`INFO` records name the primary key of the item read or written, e.g. `Getting Order {'PK': 'CUSTOMER#c1', ...} from orders`, and `update` lists the names (not values) of the changed attributes. `DEBUG` records include whole invalid items and their validation errors, and stream `DEBUG` records include the validation error for each model that rejected a change, which quote the values. If keys or items hold sensitive data, keep the `pynamo` loggers above the level that would expose them.
+`INFO` records name the primary key of the item read or written, e.g. `Getting Order {'PK': 'CUSTOMER#c1', ...} from orders`, and `update` lists the names (not values) of the changed attributes. An invalid item returned by a model's `query` or `scan` is logged at `WARNING` by its primary key, table and the location and type of each validation failure, never its stored values. `DynamoCollection` queries still log whole invalid items and their validation errors at `DEBUG`, and stream `DEBUG` records include the validation error for each model that rejected a change, which quote the values. If keys or items hold sensitive data, keep the `pynamo` loggers above the level that would expose them.
 
 ## GraphQL API (`pynamo.api`)
 

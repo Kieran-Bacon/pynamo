@@ -9,7 +9,7 @@ the literal text the models' primary keys start with (e.g. `PROFILE` and `POST#`
 import functools
 import logging
 import operator
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Generator, Iterator, Mapping, Sequence
 from typing import Any, cast
 
 import pydantic
@@ -25,9 +25,9 @@ log = logging.getLogger(__name__)
 class CollectionPage[T: DynamoModel]:
     """A page of a collection's query results, whose items can be read by model. E.g.
 
-        for page in DynamoCollection(User, Post).query({"user_id": "u1"}):
-            for post in page[Post]:
-                ...
+        page = DynamoCollection(User, Post).query({"user_id": "u1"})
+        for post in page[Post]:
+            ...
 
     Attributes:
         items: Every model returned by the request, in the order DynamoDB returned them
@@ -70,11 +70,12 @@ class DynamoCollection[T: DynamoModel]:
 
     Every item a query returns is validated as the model whose primary key prefixes it
     matches, so no two models may have prefixes that the same key could start with.
-    Each page's items can be read by model. E.g.
+    Each page's items can be read by model. `query` returns one page and
+    `query_pages` iterates over every page. E.g.
 
         user_models = DynamoCollection(User, Post)
 
-        for page in user_models.query({"user_id": "u1"}):
+        for page in user_models.query_pages({"user_id": "u1"}):
             for user in page[User]:
                 ...
             for post in page[Post]:
@@ -220,76 +221,72 @@ class DynamoCollection[T: DynamoModel]:
         ((name, value),) = partition_keys
         return Key(name).eq(value)
 
+    def _page(self, table: Table, request: dict[str, Any]) -> CollectionPage[T]:
+        """Send the query once, validating each item as the model it belongs to.
+
+        Returns:
+            The request's page, with valid items attached to `table` and checkpointed
+        """
+        response = table.query(**request)
+
+        # Load each item as its attached, checkpointed model, collecting failures
+        items: list[T] = []
+        errors: list[InvalidItem] = []
+        for item in response.get("Items", []):
+            try:
+                model = self._resolve(item).model_validate(item)
+            except pydantic.ValidationError as error:
+                errors.append(InvalidItem(item=item, error=error))
+                continue
+
+            model.attach(table)
+            model.checkpoint()
+            items.append(model)
+
+        # Invalid items are returned rather than raised, so note them for debugging
+        token = response.get("LastEvaluatedKey")
+        log.debug(
+            "Collection page from %s: %s items, %s invalid, more to read: %s",
+            table.name,
+            len(items),
+            len(errors),
+            token is not None,
+        )
+        for invalid in errors:
+            log.debug("Invalid collection item %s: %s", invalid.item, invalid.error)
+        return CollectionPage(self.models, items, errors, token)
+
     def _pages(
         self, table: Table, request: dict[str, Any]
     ) -> Generator[CollectionPage[T]]:
-        """Send the query until done, validating each item as the model it belongs to.
+        """Send the query page after page, until DynamoDB has no more.
 
         Yields:
-            A page per request, with valid items attached to `table` and checkpointed
+            A page per request, as `_page` returns it
         """
         while True:
-            response = table.query(**request)
-
-            # Load each item as its attached, checkpointed model, collecting failures
-            items: list[T] = []
-            errors: list[InvalidItem] = []
-            for item in response.get("Items", []):
-                try:
-                    model = self._resolve(item).model_validate(item)
-                except pydantic.ValidationError as error:
-                    errors.append(InvalidItem(item=item, error=error))
-                    continue
-
-                model.attach(table)
-                model.checkpoint()
-                items.append(model)
-
-            # Invalid items are returned rather than raised, so note them for debugging
-            token = response.get("LastEvaluatedKey")
-            log.debug(
-                "Collection page from %s: %s items, %s invalid, more to read: %s",
-                table.name,
-                len(items),
-                len(errors),
-                token is not None,
-            )
-            for invalid in errors:
-                log.debug("Invalid collection item %s: %s", invalid.item, invalid.error)
-            yield CollectionPage(self.models, items, errors, token)
+            page = self._page(table, request)
+            yield page
 
             # Stop when DynamoDB has no more results, otherwise continue after this page
-            if token is None:
+            if page.token is None:
                 break
-            request["ExclusiveStartKey"] = token
+            request["ExclusiveStartKey"] = page.token
 
-    def query(
+    def _request(
         self,
         values: Mapping[str, Any],
-        index_name: str | None = None,
-        *,
-        table: Table | None = None,
-        limit: int | None = None,
-        scan_forward: bool = True,
-        consistent_read: bool = False,
-        start_token: dict | None = None,
-    ) -> Generator[CollectionPage[T]]:
-        """Query a partition, yielding a page per DynamoDB request.
+        index_name: str | None,
+        table: Table | None,
+        limit: int | None,
+        scan_forward: bool,
+        consistent_read: bool,
+        start_token: dict | None,
+    ) -> tuple[Table, dict[str, Any]]:
+        """Build the query's request, checking its arguments before anything is sent.
 
-        Values are only used to build the partition key, which must be the same for
-        every model in the collection. Items of other models in the partition are
-        filtered out, and items that fail validation are put in the page's `errors`.
-        Each page's items are read by model, e.g. `page[Post]`.
-
-        Args:
-            values: The partition key attribute values, by attribute name
-            index_name: A secondary index every model has, or None for the primary index
-            table: The table to query, or None for the models' shared default table;
-                returned models are attached to it
-            limit: DynamoDB's `Limit`, applied to each request
-            scan_forward: Return items in ascending sort key order
-            consistent_read: Use strongly consistent reads
-            start_token: A page's token to resume the query from
+        Returns:
+            The table to query and the request parameters
 
         Raises:
             ValueError: If there is no table, `limit` isn't positive, a model doesn't
@@ -316,4 +313,82 @@ class DynamoCollection[T: DynamoModel]:
             index_name or "the primary index",
             table.name,
         )
-        yield from self._pages(table, request)
+        return table, request
+
+    def query(
+        self,
+        values: Mapping[str, Any],
+        index_name: str | None = None,
+        *,
+        table: Table | None = None,
+        limit: int | None = None,
+        scan_forward: bool = True,
+        consistent_read: bool = False,
+        start_token: dict | None = None,
+    ) -> CollectionPage[T]:
+        """Query a partition with a single DynamoDB request, returning its page.
+
+        Values are only used to build the partition key, which must be the same for
+        every model in the collection. Items of other models in the partition are
+        filtered out, and items that fail validation are put in the page's `errors`.
+        The page's items are read by model, e.g. `page[Post]`, and its `token` is
+        passed back as `start_token` to read the next page. Use `query_pages` to read
+        every page.
+
+        Args:
+            values: The partition key attribute values, by attribute name
+            index_name: A secondary index every model has, or None for the primary index
+            table: The table to query, or None for the models' shared default table;
+                returned models are attached to it
+            limit: DynamoDB's `Limit`, the most items the request reads
+            scan_forward: Return items in ascending sort key order
+            consistent_read: Use strongly consistent reads
+            start_token: A page's token to resume the query from
+
+        Raises:
+            ValueError: If there is no table, `limit` isn't positive, a model doesn't
+                have the index, a partition key value is missing or a comparator, or
+                the models' partition keys differ
+            TypeError: If a value isn't part of any model's partition key
+        """
+        table, request = self._request(
+            values, index_name, table, limit, scan_forward, consistent_read, start_token
+        )
+        return self._page(table, request)
+
+    def query_pages(
+        self,
+        values: Mapping[str, Any],
+        index_name: str | None = None,
+        *,
+        table: Table | None = None,
+        limit: int | None = None,
+        scan_forward: bool = True,
+        consistent_read: bool = False,
+        start_token: dict | None = None,
+    ) -> Iterator[CollectionPage[T]]:
+        """Query a partition, iterating over a page per DynamoDB request until done.
+
+        Takes the same arguments as `query`, which are checked when it's called; each
+        page is only requested as it's iterated to.
+
+        Args:
+            values: The partition key attribute values, by attribute name
+            index_name: A secondary index every model has, or None for the primary index
+            table: The table to query, or None for the models' shared default table;
+                returned models are attached to it
+            limit: DynamoDB's `Limit`, applied to each request
+            scan_forward: Return items in ascending sort key order
+            consistent_read: Use strongly consistent reads
+            start_token: A page's token to resume the query from
+
+        Raises:
+            ValueError: If there is no table, `limit` isn't positive, a model doesn't
+                have the index, a partition key value is missing or a comparator, or
+                the models' partition keys differ
+            TypeError: If a value isn't part of any model's partition key
+        """
+        table, request = self._request(
+            values, index_name, table, limit, scan_forward, consistent_read, start_token
+        )
+        return self._pages(table, request)

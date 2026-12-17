@@ -1,8 +1,9 @@
 """The `DynamoModel` base class for pydantic models stored in a DynamoDB table.
 
 Subclasses declare their storage settings in a nested `Meta` class (see `.meta`), whose
-`indexes` describe the table's keys (see `.indexes`). They gain `get`, `query` and `scan`
-(see `.conditions` for comparators), `update` (see `.updates` for actions) and `attach` /
+`indexes` describe the table's keys (see `.indexes`). They gain `get`, `query` and `scan`,
+which return one page, with `query_pages` and `scan_pages` to read every page (see
+`.conditions` for comparators), `update` (see `.updates` for actions) and `attach` /
 `checkpoint` for change tracking. Every method takes a table, which defaults to the
 `Meta.table` or the one set with `default_table`.
 """
@@ -12,7 +13,7 @@ import decimal
 import functools
 import logging
 import operator
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping
 from typing import Any, ClassVar, Self
 
 import botocore.exceptions
@@ -183,59 +184,84 @@ class DynamoModel(pydantic.BaseModel):
         return request
 
     @classmethod
-    def _paginate_operation(
+    def _page(
         cls,
         table: Table,
         operation: Callable[..., Any],
         request: dict[str, Any],
-    ) -> Generator[Page[Self]]:
-        """Send `request` to `operation` (`table.query` or `table.scan`) until done.
+    ) -> Page[Self]:
+        """Send `request` once to `operation` (`table.query` or `table.scan`).
 
         Args:
             table: The table the request reads, which returned models are attached to
             operation: The table method to send the request with
             request: The request parameters
 
+        Returns:
+            The request's page, with valid items attached to `table` and checkpointed
+        """
+        response = operation(**request)
+
+        # Load each item as an attached, checkpointed model, collecting any failures
+        items: list[Self] = []
+        errors: list[InvalidItem] = []
+        for item in response.get("Items", []):
+            try:
+                model = cls.model_validate(item)
+            except pydantic.ValidationError as error:
+                errors.append(InvalidItem(item=item, error=error))
+                continue
+
+            model.attach(table)
+            model.checkpoint()
+            items.append(model)
+
+        # Invalid items are returned rather than raised, so note them for debugging
+        token = response.get("LastEvaluatedKey")
+        log.debug(
+            "%s page from %s: %s items, %s invalid, more to read: %s",
+            cls.__name__,
+            table.name,
+            len(items),
+            len(errors),
+            token is not None,
+        )
+        # Warn of each invalid item by its key and failure, never its stored values
+        for invalid in errors:
+            failures = [
+                f"{'.'.join(map(str, detail['loc']))} ({detail['type']})"
+                for detail in invalid.error.errors(include_input=False)
+            ]
+            log.warning(
+                "Invalid %s item %s in %s, %s error(s): %s",
+                cls.__name__,
+                cls._meta.primary_index.stored_key(invalid.item),
+                table.name,
+                invalid.error.error_count(),
+                ", ".join(failures),
+            )
+        return Page(items=items, errors=errors, token=token)
+
+    @classmethod
+    def _pages(
+        cls,
+        table: Table,
+        operation: Callable[..., Any],
+        request: dict[str, Any],
+    ) -> Generator[Page[Self]]:
+        """Send `request` to `operation` page after page, until DynamoDB has no more.
+
         Yields:
-            A page per request, with valid items attached to `table` and checkpointed
+            A page per request, as `_page` returns it
         """
         while True:
-            response = operation(**request)
-
-            # Load each item as an attached, checkpointed model, collecting any failures
-            items: list[Self] = []
-            errors: list[InvalidItem] = []
-            for item in response.get("Items", []):
-                try:
-                    model = cls.model_validate(item)
-                except pydantic.ValidationError as error:
-                    errors.append(InvalidItem(item=item, error=error))
-                    continue
-
-                model.attach(table)
-                model.checkpoint()
-                items.append(model)
-
-            # Invalid items are returned rather than raised, so note them for debugging
-            token = response.get("LastEvaluatedKey")
-            log.debug(
-                "%s page from %s: %s items, %s invalid, more to read: %s",
-                cls.__name__,
-                table.name,
-                len(items),
-                len(errors),
-                token is not None,
-            )
-            for invalid in errors:
-                log.debug(
-                    "Invalid %s item %s: %s", cls.__name__, invalid.item, invalid.error
-                )
-            yield Page(items=items, errors=errors, token=token)
+            page = cls._page(table, operation, request)
+            yield page
 
             # Stop when DynamoDB has no more results, otherwise continue after this page
-            if token is None:
+            if page.token is None:
                 break
-            request["ExclusiveStartKey"] = token
+            request["ExclusiveStartKey"] = page.token
 
     @classmethod
     def _filter_expression(cls, values: Mapping[str, Any]) -> ConditionBase | None:
@@ -253,6 +279,149 @@ class DynamoModel(pydantic.BaseModel):
                 filters.append(attr.eq(to_dynamo(value)))
 
         return functools.reduce(operator.and_, filters) if filters else None
+
+    @classmethod
+    def _query_request(
+        cls,
+        values: Mapping[str, Any],
+        index_name: str | None,
+        table: Table | None,
+        limit: int | None,
+        scan_forward: bool,
+        consistent_read: bool,
+        start_token: dict | None,
+    ) -> tuple[Table, dict[str, Any]]:
+        """Build a query's request, checking its arguments before anything is sent.
+
+        Returns:
+            The table to query and the request parameters
+
+        Raises:
+            ValueError: If there is no table, `limit` isn't positive, the index doesn't
+                exist, or a partition key value is missing or a comparator
+            TypeError: If `values` names an attribute the model doesn't have
+        """
+        table = table or cls.default_table()
+        partition, sort = cls._meta.get_keys(index_name)
+
+        # The partition key must be an exact value, so needs a plain value for each of
+        # its attributes
+        partition_values, remaining = partition.extract_fields(values, required=True)
+        if any(isinstance(value, Comparator) for value in partition_values.values()):
+            raise ValueError(
+                f"{cls.__name__}'s partition key attributes must be plain values, not "
+                "comparators"
+            )
+
+        # Take the sort key values given, in template order
+        sort_values, filter_values = sort.extract_fields(remaining, required=False)
+
+        # The first comparator ends the key condition, and without one the sort key
+        # begins with the values given; a filter-only comparator is left to the filter
+        ordered = list(sort_values.items())
+        default = BeginsWith(prefix="")
+        comparator: Comparator = default
+        split = len(ordered)
+        for i, (_, value) in enumerate(ordered):
+            if isinstance(value, Comparator):
+                split = i + 1 if value.narrows_key else i
+                comparator = value if value.narrows_key else comparator
+                break
+
+        # Move the values after the key condition into the filter
+        sort_values = dict(ordered[:split])
+        filter_values |= dict(ordered[split:])
+
+        # With no comparator and a plain value for every sort key attribute, the key
+        # must equal them
+        all_plain = comparator is default and split == len(ordered)
+        if all_plain and ordered and len(ordered) == len(sort.attributes):
+            last, value = ordered[-1]
+            comparator = Equal(value)
+            sort_values[last] = comparator
+
+        # Fix the partition key, and narrow the sort key when there's something to
+        # match: values for it, or literal text before its first attribute
+        key_condition = Key(partition.name).eq(partition.format(partition_values))
+        if sort_values or (not sort.is_column and sort.format({}, partial=True)):
+            key_condition &= comparator.create_key_condition_expression(
+                sort, sort_values
+            )
+
+        # Build the request
+        request = cls._request(
+            filter_values,
+            index_name=index_name,
+            limit=limit,
+            consistent_read=consistent_read,
+            start_token=start_token,
+        )
+        request["ScanIndexForward"] = scan_forward
+        request["KeyConditionExpression"] = key_condition
+        if filter_values:
+            request["FilterExpression"] = cls._filter_expression(filter_values)
+
+        log.info(
+            "Querying %s on %s of %s",
+            cls.__name__,
+            index_name or "the primary index",
+            table.name,
+        )
+        # The split decides how much DynamoDB reads before filtering
+        log.debug(
+            "%s key condition on %s; filters on %s",
+            cls.__name__,
+            ", ".join([*partition_values, *sort_values]),
+            ", ".join(filter_values) or "nothing",
+        )
+        return table, request
+
+    @classmethod
+    def _scan_request(
+        cls,
+        values: Mapping[str, Any] | None,
+        index_name: str | None,
+        table: Table | None,
+        limit: int | None,
+        consistent_read: bool,
+        start_token: dict | None,
+    ) -> tuple[Table, dict[str, Any]]:
+        """Build a scan's request, checking its arguments before anything is sent.
+
+        Returns:
+            The table to scan and the request parameters
+
+        Raises:
+            ValueError: If there is no table, `limit` isn't positive or the index
+                doesn't exist
+            TypeError: If `values` names an attribute the model doesn't have
+        """
+        table = table or cls.default_table()
+        values = values or {}
+        request = cls._request(values, index_name, limit, consistent_read, start_token)
+
+        # Match this model's items by the literal text each key starts with; column
+        # keys and templates starting with an attribute have none
+        filters = []
+        for key in cls._meta.get_keys(index_name):
+            prefix = "" if key.is_column else key.format({}, partial=True)
+            if prefix:
+                filters.append(Attr(key.name).begins_with(prefix))
+
+        # With no key condition, every value is also a filter
+        value_filter = cls._filter_expression(values)
+        if value_filter is not None:
+            filters.append(value_filter)
+        if filters:
+            request["FilterExpression"] = functools.reduce(operator.and_, filters)
+
+        log.info(
+            "Scanning %s on %s of %s",
+            cls.__name__,
+            index_name or "the primary index",
+            table.name,
+        )
+        return table, request
 
     def _item(self) -> dict[str, Any]:
         """Get the item as stored: the model's attributes plus every generated key.
@@ -304,7 +473,7 @@ class DynamoModel(pydantic.BaseModel):
     ) -> Self:
         """Get an item by its primary key, attached to `table` and check pointed. E.g.
 
-            Post.get({"user_id": "u1", "post_id": "p1"})
+            post = Post.get({"user_id": "u1", "post_id": "p1"})
             Settings.get()  # A primary key built from no attributes
 
         Args:
@@ -595,15 +764,61 @@ class DynamoModel(pydantic.BaseModel):
         scan_forward: bool = True,
         consistent_read: bool = False,
         start_token: dict | None = None,
-    ) -> Generator[Page[Self]]:
-        """Query the table, yielding a page per DynamoDB request.
+    ) -> Page[Self]:
+        """Query the table with a single DynamoDB request, returning its page.
 
         Values for the index's partition key attributes are required. Sort key values
         narrow the key condition, in template order, up to and including the first
         comparator; the rest become filters. Items that fail validation are put in the
-        page's `errors` rather than raised. E.g.
+        page's `errors` rather than raised. Pass the page's `token` back as
+        `start_token` to read the next page, e.g. from an API resolver:
 
-            for page in Order.query({"customer_id": "c1", "status": "open"}):
+            page = Order.query({"customer_id": "c1"}, limit=20, start_token=token)
+            for order in page.items:
+                ...
+
+        One request reads at most `limit` items before filtering, so a page can hold
+        fewer items than `limit`, even none, while its `token` says there are more.
+        Use `query_pages` to read every page.
+
+        Args:
+            values: Attribute values or comparators to query on, by attribute name
+            index_name: A secondary index to query, or None for the primary index
+            table: The table to query, or None for the default table; returned items
+                are attached to it
+            limit: DynamoDB's `Limit`, the most items the request reads
+            scan_forward: Return items in ascending sort key order
+            consistent_read: Use strongly consistent reads
+            start_token: A page's token to resume the query from
+
+        Raises:
+            ValueError: If there is no table, `limit` isn't positive, the index doesn't
+                exist, or a partition key value is missing or a comparator
+            TypeError: If `values` names an attribute the model doesn't have
+        """
+        table, request = cls._query_request(
+            values, index_name, table, limit, scan_forward, consistent_read, start_token
+        )
+        return cls._page(table, table.query, request)
+
+    @classmethod
+    def query_pages(
+        cls,
+        values: Mapping[str, Any],
+        index_name: str | None = None,
+        *,
+        table: Table | None = None,
+        limit: int | None = None,
+        scan_forward: bool = True,
+        consistent_read: bool = False,
+        start_token: dict | None = None,
+    ) -> Iterator[Page[Self]]:
+        """Query the table, iterating over a page per DynamoDB request until done.
+
+        Takes the same arguments as `query`, which are checked when it's called; each
+        page is only requested as it's iterated to. E.g.
+
+            for page in Order.query_pages({"customer_id": "c1", "status": "open"}):
                 for order in page.items:
                     ...
                 for invalid in page.errors:
@@ -624,80 +839,10 @@ class DynamoModel(pydantic.BaseModel):
                 exist, or a partition key value is missing or a comparator
             TypeError: If `values` names an attribute the model doesn't have
         """
-        table = table or cls.default_table()
-        partition, sort = cls._meta.get_keys(index_name)
-
-        # The partition key must be an exact value, so needs a plain value for each of
-        # its attributes
-        partition_values, remaining = partition.extract_fields(values, required=True)
-        if any(isinstance(value, Comparator) for value in partition_values.values()):
-            raise ValueError(
-                f"{cls.__name__}'s partition key attributes must be plain values, not "
-                "comparators"
-            )
-
-        # Take the sort key values given, in template order
-        sort_values, filter_values = sort.extract_fields(remaining, required=False)
-
-        # The first comparator ends the key condition, and without one the sort key
-        # begins with the values given; a filter-only comparator is left to the filter
-        ordered = list(sort_values.items())
-        default = BeginsWith(prefix="")
-        comparator: Comparator = default
-        split = len(ordered)
-        for i, (_, value) in enumerate(ordered):
-            if isinstance(value, Comparator):
-                split = i + 1 if value.narrows_key else i
-                comparator = value if value.narrows_key else comparator
-                break
-
-        # Move the values after the key condition into the filter
-        sort_values = dict(ordered[:split])
-        filter_values |= dict(ordered[split:])
-
-        # With no comparator and a plain value for every sort key attribute, the key
-        # must equal them
-        all_plain = comparator is default and split == len(ordered)
-        if all_plain and ordered and len(ordered) == len(sort.attributes):
-            last, value = ordered[-1]
-            comparator = Equal(value)
-            sort_values[last] = comparator
-
-        # Fix the partition key, and narrow the sort key when there's something to
-        # match: values for it, or literal text before its first attribute
-        key_condition = Key(partition.name).eq(partition.format(partition_values))
-        if sort_values or (not sort.is_column and sort.format({}, partial=True)):
-            key_condition &= comparator.create_key_condition_expression(
-                sort, sort_values
-            )
-
-        # Build the request
-        request = cls._request(
-            filter_values,
-            index_name=index_name,
-            limit=limit,
-            consistent_read=consistent_read,
-            start_token=start_token,
+        table, request = cls._query_request(
+            values, index_name, table, limit, scan_forward, consistent_read, start_token
         )
-        request["ScanIndexForward"] = scan_forward
-        request["KeyConditionExpression"] = key_condition
-        if filter_values:
-            request["FilterExpression"] = cls._filter_expression(filter_values)
-
-        log.info(
-            "Querying %s on %s of %s",
-            cls.__name__,
-            index_name or "the primary index",
-            table.name,
-        )
-        # The split decides how much DynamoDB reads before filtering
-        log.debug(
-            "%s key condition on %s; filters on %s",
-            cls.__name__,
-            ", ".join([*partition_values, *sort_values]),
-            ", ".join(filter_values) or "nothing",
-        )
-        yield from cls._paginate_operation(table, table.query, request)
+        return cls._pages(table, table.query, request)
 
     @classmethod
     def scan(
@@ -709,18 +854,57 @@ class DynamoModel(pydantic.BaseModel):
         limit: int | None = None,
         consistent_read: bool = False,
         start_token: dict | None = None,
-    ) -> Generator[Page[Self]]:
-        """Scan the table, yielding a page per DynamoDB request.
+    ) -> Page[Self]:
+        """Scan the table with a single DynamoDB request, returning its page.
 
         Items are filtered to those whose partition and sort keys start with the
         literal text of their templates (e.g. `CUSTOMER#` and `ORDER#`), and every
         value becomes a filter. Items that fail validation are put in the page's
-        `errors` rather than raised. E.g.
+        `errors` rather than raised. Pass the page's `token` back as `start_token` to
+        read the next page. E.g.
 
-            for page in Order.scan({"status": "open"}):
+            page = Order.scan({"status": "open"}, limit=100)
+
+        As with `query`, a page can hold fewer items than `limit`, even none, while its
+        `token` says there are more. Use `scan_pages` to read every page.
+
+        Args:
+            values: Attribute values or comparators to filter on, by attribute name
+            index_name: A secondary index to scan, or None for the table
+            table: The table to scan, or None for the default table; returned items
+                are attached to it
+            limit: DynamoDB's `Limit`, the most items the request reads
+            consistent_read: Use strongly consistent reads
+            start_token: A page's token to resume the scan from
+
+        Raises:
+            ValueError: If there is no table, `limit` isn't positive or the index
+                doesn't exist
+            TypeError: If `values` names an attribute the model doesn't have
+        """
+        table, request = cls._scan_request(
+            values, index_name, table, limit, consistent_read, start_token
+        )
+        return cls._page(table, table.scan, request)
+
+    @classmethod
+    def scan_pages(
+        cls,
+        values: Mapping[str, Any] | None = None,
+        index_name: str | None = None,
+        *,
+        table: Table | None = None,
+        limit: int | None = None,
+        consistent_read: bool = False,
+        start_token: dict | None = None,
+    ) -> Iterator[Page[Self]]:
+        """Scan the table, iterating over a page per DynamoDB request until done.
+
+        Takes the same arguments as `scan`, which are checked when it's called; each
+        page is only requested as it's iterated to. E.g.
+
+            for page in Order.scan_pages({"status": "open"}):
                 for order in page.items:
-                    ...
-                for invalid in page.errors:
                     ...
 
         Args:
@@ -737,32 +921,10 @@ class DynamoModel(pydantic.BaseModel):
                 doesn't exist
             TypeError: If `values` names an attribute the model doesn't have
         """
-        table = table or cls.default_table()
-        values = values or {}
-        request = cls._request(values, index_name, limit, consistent_read, start_token)
-
-        # Match this model's items by the literal text each key starts with; column
-        # keys and templates starting with an attribute have none
-        filters = []
-        for key in cls._meta.get_keys(index_name):
-            prefix = "" if key.is_column else key.format({}, partial=True)
-            if prefix:
-                filters.append(Attr(key.name).begins_with(prefix))
-
-        # With no key condition, every value is also a filter
-        value_filter = cls._filter_expression(values)
-        if value_filter is not None:
-            filters.append(value_filter)
-        if filters:
-            request["FilterExpression"] = functools.reduce(operator.and_, filters)
-
-        log.info(
-            "Scanning %s on %s of %s",
-            cls.__name__,
-            index_name or "the primary index",
-            table.name,
+        table, request = cls._scan_request(
+            values, index_name, table, limit, consistent_read, start_token
         )
-        yield from cls._paginate_operation(table, table.scan, request)
+        return cls._pages(table, table.scan, request)
 
     def attach(self, table: Table | None) -> Self:
         """Attach this model to a table, or detach it with None.

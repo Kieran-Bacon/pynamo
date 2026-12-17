@@ -103,7 +103,7 @@ def test_collections_need_keys_stored_under_the_same_attributes():
 def test_query_returns_each_item_as_its_model(table, render):
     table.query.return_value = {"Items": [USER_ITEM, POST_ITEM]}
 
-    (page,) = DynamoCollection(User, Post).query({"user_id": "u1"}, table=table)
+    page = DynamoCollection(User, Post).query({"user_id": "u1"}, table=table)
     request = table.query.call_args.kwargs
 
     assert render(request["KeyConditionExpression"], is_key_condition=True) == (
@@ -125,7 +125,7 @@ def test_query_returns_each_item_as_its_model(table, render):
 def test_query_collects_items_that_fail_validation(table):
     table.query.return_value = {"Items": [USER_ITEM, POST_ITEM | {"title": 1}]}
 
-    (page,) = DynamoCollection(User, Post).query({"user_id": "u1"}, table=table)
+    page = DynamoCollection(User, Post).query({"user_id": "u1"}, table=table)
 
     assert [type(model) for model in page.items] == [User]
     assert page.errors[0].item["SK"] == "POST#p1"
@@ -135,7 +135,7 @@ def test_pages_are_read_by_model(table):
     second_post = POST_ITEM | {"SK": "POST#p2", "post_id": "p2"}
     table.query.return_value = {"Items": [USER_ITEM, POST_ITEM, second_post]}
 
-    (page,) = DynamoCollection(User, Post).query({"user_id": "u1"}, table=table)
+    page = DynamoCollection(User, Post).query({"user_id": "u1"}, table=table)
 
     # Each model's items keep the order DynamoDB returned them in
     assert [user.name for user in page[User]] == ["Ann"]
@@ -146,22 +146,57 @@ def test_pages_are_read_by_model(table):
 def test_pages_have_items_for_every_model_in_the_collection_only(table):
     table.query.return_value = {"Items": [USER_ITEM]}
 
-    (page,) = DynamoCollection(User, Post).query({"user_id": "u1"}, table=table)
+    page = DynamoCollection(User, Post).query({"user_id": "u1"}, table=table)
 
     assert page[Post] == []
     with pytest.raises(KeyError, match="Account isn't in the collection"):
         page[Account]
 
 
+def test_query_sends_one_request_and_returns_its_page(table):
+    table.query.return_value = {"Items": [USER_ITEM], "LastEvaluatedKey": {"PK": "a"}}
+
+    page = DynamoCollection(User, Post).query({"user_id": "u1"}, table=table)
+
+    table.query.assert_called_once()
+    assert page[User][0].name == "Ann"
+    assert page.token == {"PK": "a"}
+
+
+def test_query_pages_yields_a_page_per_request_until_there_is_no_token(table):
+    table.query.side_effect = [
+        {"Items": [USER_ITEM], "LastEvaluatedKey": {"PK": "a"}},
+        {"Items": [POST_ITEM]},
+    ]
+
+    pages = list(
+        DynamoCollection(User, Post).query_pages({"user_id": "u1"}, table=table)
+    )
+
+    # The second request resumes from the first page's token
+    assert table.query.call_args_list[1].kwargs["ExclusiveStartKey"] == {"PK": "a"}
+    assert [len(page[User]) for page in pages] == [1, 0]
+    assert [len(page[Post]) for page in pages] == [0, 1]
+    assert [page.token for page in pages] == [{"PK": "a"}, None]
+
+
+def test_query_pages_checks_its_arguments_before_being_iterated(table):
+    with pytest.raises(TypeError, match="post_id"):
+        DynamoCollection(User, Post).query_pages(
+            {"user_id": "u1", "post_id": "p1"}, table=table
+        )
+    table.query.assert_not_called()
+
+
 def test_query_matches_partition_keys_built_from_different_attributes(table):
     models = DynamoCollection(User, Account)
 
     with pytest.raises(ValueError, match="missing attribute owner_id"):
-        next(models.query({"user_id": "u1"}, table=table))
+        models.query({"user_id": "u1"}, table=table)
     with pytest.raises(ValueError, match="different partition keys"):
-        next(models.query({"user_id": "u1", "owner_id": "u2"}, table=table))
+        models.query({"user_id": "u1", "owner_id": "u2"}, table=table)
 
-    next(models.query({"user_id": "u1", "owner_id": "u1"}, table=table))
+    models.query({"user_id": "u1", "owner_id": "u1"}, table=table)
     assert table.query.called
 
 
@@ -169,14 +204,14 @@ def test_query_only_takes_partition_key_values(table):
     models = DynamoCollection(User, Post)
 
     with pytest.raises(TypeError, match="not: post_id"):
-        next(models.query({"user_id": "u1", "post_id": "p1"}, table=table))
+        models.query({"user_id": "u1", "post_id": "p1"}, table=table)
     with pytest.raises(ValueError, match="plain values"):
-        next(models.query({"user_id": GreaterThanOrEqual("u1")}, table=table))
+        models.query({"user_id": GreaterThanOrEqual("u1")}, table=table)
 
 
 def test_query_needs_every_model_to_have_the_index(table):
     with pytest.raises(ValueError, match="Post.Meta has no index named 'GSI1'"):
-        next(DynamoCollection(User, Post).query({"name": "Ann"}, "GSI1", table=table))
+        DynamoCollection(User, Post).query({"name": "Ann"}, "GSI1", table=table)
 
 
 def test_query_uses_the_models_shared_default_table(table):
@@ -208,9 +243,9 @@ def test_query_uses_the_models_shared_default_table(table):
             indexes = single_table_indexes(base=("USER#{user_id}", "NOTE#{note_id}"))
 
     Base.default_table(table)
-    next(DynamoCollection(Profile, Note).query({"user_id": "u1"}))
+    DynamoCollection(Profile, Note).query({"user_id": "u1"})
     assert table.query.called
 
     Note.default_table(Mock())
     with pytest.raises(ValueError, match="different default tables"):
-        next(DynamoCollection(Profile, Note).query({"user_id": "u1"}))
+        DynamoCollection(Profile, Note).query({"user_id": "u1"})

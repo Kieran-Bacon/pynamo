@@ -48,7 +48,7 @@ def test_get_passes_column_key_values_through(table):
 
 
 def test_query_applies_comparators_to_a_column_sort_key(table, render):
-    next(Score.query({"player_id": "p1", "points": GreaterThan(5)}, table=table))
+    Score.query({"player_id": "p1", "points": GreaterThan(5)}, table=table)
     request = table.query.call_args.kwargs
 
     assert render(request["KeyConditionExpression"], is_key_condition=True) == (
@@ -58,7 +58,7 @@ def test_query_applies_comparators_to_a_column_sort_key(table, render):
 
 
 def test_filter_only_comparators_on_a_column_sort_key_are_filtered(table, render):
-    next(Score.query({"player_id": "p1", "points": NotEqual(5)}, table=table))
+    Score.query({"player_id": "p1", "points": NotEqual(5)}, table=table)
     request = table.query.call_args.kwargs
 
     assert render(request["KeyConditionExpression"], is_key_condition=True) == (
@@ -68,7 +68,7 @@ def test_filter_only_comparators_on_a_column_sort_key_are_filtered(table, render
 
 
 def test_query_mixes_template_and_column_keys(table, render):
-    next(Score.query({"game": "chess", "points": 5}, "ByGame", table=table))
+    Score.query({"game": "chess", "points": 5}, "ByGame", table=table)
     request = table.query.call_args.kwargs
 
     assert render(request["KeyConditionExpression"], is_key_condition=True) == (
@@ -77,7 +77,7 @@ def test_query_mixes_template_and_column_keys(table, render):
 
 
 def test_scan_has_no_prefix_filter_for_column_keys(table):
-    next(Score.scan(table=table))
+    Score.scan(table=table)
 
     assert "FilterExpression" not in table.scan.call_args.kwargs
 
