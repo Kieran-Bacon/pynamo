@@ -184,6 +184,27 @@ class DynamoModel(pydantic.BaseModel):
         return request
 
     @classmethod
+    def _warn_invalid(cls, invalid: InvalidItem, table: Table) -> None:
+        """Warn of an item read from `table` that failed to validate as this model.
+
+        The item is named by its primary key and each failure by its location and type,
+        so its stored values never reach the logs.
+        """
+        # Describe each failure without the input that caused it
+        failures = [
+            f"{'.'.join(map(str, detail['loc']))} ({detail['type']})"
+            for detail in invalid.error.errors(include_input=False)
+        ]
+        log.warning(
+            "Invalid %s item %s in %s, %s error(s): %s",
+            cls.__name__,
+            cls._meta.primary_index.stored_key(invalid.item),
+            table.name,
+            invalid.error.error_count(),
+            ", ".join(failures),
+        )
+
+    @classmethod
     def _page(
         cls,
         table: Table,
@@ -232,20 +253,8 @@ class DynamoModel(pydantic.BaseModel):
             len(errors),
             token is not None,
         )
-        # Warn of each invalid item by its key and failure, never its stored values
         for invalid in errors:
-            failures = [
-                f"{'.'.join(map(str, detail['loc']))} ({detail['type']})"
-                for detail in invalid.error.errors(include_input=False)
-            ]
-            log.warning(
-                "Invalid %s item %s in %s, %s error(s): %s",
-                cls.__name__,
-                cls._meta.primary_index.stored_key(invalid.item),
-                table.name,
-                invalid.error.error_count(),
-                ", ".join(failures),
-            )
+            cls._warn_invalid(invalid, table)
         return Page(items=items, errors=errors, token=token)
 
     @classmethod

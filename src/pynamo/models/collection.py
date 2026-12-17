@@ -236,21 +236,25 @@ class DynamoCollection[T: DynamoModel]:
                 f"Validation error on table={table} - {exc.response['Error']['Code']} {exc.response['Error']['Message']}"
             ) from exc
 
-        # Load each item as its attached, checkpointed model, collecting failures
+        # Load each item as its attached, checkpointed model, collecting and warning of
+        # failures while the item's model is known
         items: list[T] = []
         errors: list[InvalidItem] = []
         for item in response.get("Items", []):
+            model_type = self._resolve(item)
             try:
-                model = self._resolve(item).model_validate(item)
+                model = model_type.model_validate(item)
             except pydantic.ValidationError as error:
-                errors.append(InvalidItem(item=item, error=error))
+                invalid = InvalidItem(item=item, error=error)
+                model_type._warn_invalid(invalid, table)
+                errors.append(invalid)
                 continue
 
             model.attach(table)
             model.checkpoint()
             items.append(model)
 
-        # Invalid items are returned rather than raised, so note them for debugging
+        # Summarise the page for debugging; invalid items were warned of as they failed
         token = response.get("LastEvaluatedKey")
         log.debug(
             "Collection page from %s: %s items, %s invalid, more to read: %s",
@@ -259,8 +263,6 @@ class DynamoCollection[T: DynamoModel]:
             len(errors),
             token is not None,
         )
-        for invalid in errors:
-            log.debug("Invalid collection item %s: %s", invalid.item, invalid.error)
         return CollectionPage(self.models, items, errors, token)
 
     def _pages(

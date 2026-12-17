@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- Items a `DynamoCollection` query returns that fail validation are logged at `WARNING`, as a model's `query` and `scan` do, naming the item's model, primary key, table and each failing field and error type, without the item's stored values. They were logged whole at `DEBUG`.
+
 ## [0.1.0b9] - 2026-12-17
 
 ### Added
