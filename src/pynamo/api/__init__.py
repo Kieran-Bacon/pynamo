@@ -8,10 +8,11 @@ built from them, `codec` the conversion of arguments and results, and `router` t
 """
 
 from .auth import AuthMode, Cognito, Iam
-from .callers import Caller, IamCaller
+from .callers import Caller, IamCaller, Middleware, Request
 from .cognito import CognitoDevice, CognitoUser
 from .errors import (
     ArgumentError,
+    CallerRecordError,
     ForbiddenError,
     GraphQLApiError,
     NotCognitoUserError,
@@ -42,6 +43,7 @@ __all__ = [
     "ArgumentError",
     "AuthMode",
     "Caller",
+    "CallerRecordError",
     "Cognito",
     "CognitoDevice",
     "CognitoIdentity",
@@ -53,11 +55,13 @@ __all__ = [
     "IamIdentity",
     "Identity",
     "LambdaIdentity",
+    "Middleware",
     "NameConverter",
     "NotCognitoUserError",
     "NotIamCallerError",
     "OidcIdentity",
     "PreviousResult",
+    "Request",
     "ResolverNotFoundError",
     "Router",
     "SchemaError",

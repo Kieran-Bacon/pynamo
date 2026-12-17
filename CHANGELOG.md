@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- Router middleware: `Router(middleware=[...])` lists checks run in order before every resolver, after the caller is authorised and the arguments decoded. Each is given the `Request`, now exported with the `Middleware` type, and refuses the call by raising. A field's `middleware=` replaces the router's, and `middleware=[]` turns it off. Included routers pass their middleware to fields without their own, as with `default_auth`. Schemas and resolver manifests are unchanged.
+
+- Caller records: middleware attaches the caller's record with `request.attach_record(record)`, and a resolver asking for `CognitoUser[Staff]` (or `CognitoUser[Staff | ClientStaff]`) reads it as `user.record`, typed accordingly. A missing record, or one of another type, raises the new `CallerRecordError` before the resolver runs. `CognitoUser` without a type parameter behaves as before.
+
 ## [0.1.0b8] - 2026-12-17
 
 ### Changed

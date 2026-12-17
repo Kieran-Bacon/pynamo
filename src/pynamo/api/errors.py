@@ -44,6 +44,14 @@ class UnsupportedCallerError(GraphQLApiError, PermissionError):
     """
 
 
+class CallerRecordError(GraphQLApiError, PermissionError):
+    """A resolver asked for a `CognitoUser` carrying a record of a type it doesn't have.
+
+    Raised when the router's middleware attached no record to the caller, or attached
+    one that isn't an instance of the type the resolver's `CognitoUser[...]` names.
+    """
+
+
 class ForbiddenError(GraphQLApiError, PermissionError):
     """The caller isn't allowed to use a field by any of its authorisation modes."""
 

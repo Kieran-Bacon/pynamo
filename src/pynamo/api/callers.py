@@ -8,16 +8,25 @@ being a GraphQL argument:
 - `Caller`: either of them, or `UnsupportedCallerError` for any other caller, such as
   one using an API key
 
-`Request` builds the caller once per event, so the router's authorisation check and the
-resolver's parameters share it.
+`Request` builds the caller once per event, so the router's authorisation check, its
+middleware and the resolver's parameters share it. Middleware may attach the caller's
+record to the request, which resolvers then read from their `CognitoUser`.
 """
 
+import dataclasses
 import functools
-from dataclasses import dataclass
-from typing import Self, cast
+import typing
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any, Self, cast
 
 from .cognito import CognitoUser, UserPools
-from .errors import NotCognitoUserError, NotIamCallerError, UnsupportedCallerError
+from .errors import (
+    CallerRecordError,
+    NotCognitoUserError,
+    NotIamCallerError,
+    UnsupportedCallerError,
+)
 from .events import AppSyncEvent, IamIdentity
 
 
@@ -77,10 +86,30 @@ class Request:
     Attributes:
         event: The event AppSync invoked the function with
         user_pools: The user pools the API accepts, which name a Cognito user's pool
+        record: The record middleware attached for the caller, or None
     """
 
     event: AppSyncEvent
     user_pools: UserPools
+    record: object = field(default=None, init=False)
+
+    def _check_record(self, record_type: Any) -> None:
+        """Check the attached record is an instance of `record_type`.
+
+        Raises:
+            CallerRecordError: If no record is attached, or it's of another type
+        """
+        if self.record is not None and isinstance(self.record, record_type):
+            return
+        # Name what was found, so a missing middleware is told apart from a wrong one
+        found = "none" if self.record is None else type(self.record).__name__
+        wanted = " | ".join(
+            cls.__name__ for cls in typing.get_args(record_type) or (record_type,)
+        )
+        raise CallerRecordError(
+            f"The resolver needs a caller record of type {wanted}, but the middleware "
+            f"attached {found}"
+        )
 
     @functools.cached_property
     def caller(self) -> Caller | None:
@@ -105,14 +134,43 @@ class Request:
             return caller
         raise UnsupportedCallerError("The caller isn't a Cognito user or an IAM caller")
 
-    def require_cognito_user(self) -> CognitoUser:
-        """Get the caller, which must be signed in with a Cognito user pool.
+    def attach_record(self, record: object) -> None:
+        """Attach the caller's record, for resolvers to read from their `CognitoUser`.
+
+        Attaching again replaces the earlier record.
 
         Raises:
             NotCognitoUserError: If the caller isn't signed in with a user pool
         """
+        # Only Cognito users carry a record, so fail where it's attached, not later
+        if not isinstance(self.caller, CognitoUser):
+            raise NotCognitoUserError(
+                "Only a caller signed in with a Cognito user pool can carry a record"
+            )
+        self.record = record
+
+    def require_cognito_user(self, record_type: Any = None) -> CognitoUser:
+        """Get the caller, which must be signed in with a Cognito user pool.
+
+        Args:
+            record_type: The class, or union of classes, the attached record must be an
+                instance of; None doesn't check the record
+
+        Returns:
+            The caller, carrying the record middleware attached, if any
+
+        Raises:
+            NotCognitoUserError: If the caller isn't signed in with a user pool
+            CallerRecordError: If `record_type` is given, and the attached record is
+                missing or not an instance of it
+        """
         caller = self.caller
         if isinstance(caller, CognitoUser):
+            if record_type is not None:
+                self._check_record(record_type)
+            # The cached caller was built before middleware ran, so add the record now
+            if self.record is not None:
+                return dataclasses.replace(caller, _record=self.record)
             return caller
         raise NotCognitoUserError("The caller isn't signed in with a Cognito user pool")
 
@@ -126,3 +184,10 @@ class Request:
         if isinstance(caller, IamCaller):
             return caller
         raise NotIamCallerError("The caller isn't authorised by IAM")
+
+
+type Middleware = Callable[[Request], None]
+"""A check run before a router's resolvers, which refuses a call by raising.
+
+It's given the request, so it can read the caller and attach their record.
+"""

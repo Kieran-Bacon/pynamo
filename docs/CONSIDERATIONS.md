@@ -205,7 +205,7 @@ before requests do.
 
 ### Each injected type can be asked for once
 
-A resolver may have one parameter each of `AppSyncEvent`, `CognitoUser`, `IamCaller` and `Caller`. Two parameters of the same injected type raise `SchemaError`. Injected parameters are recognised by their exact annotation, so `CognitoUser | None`, `CognitoUser | IamCaller` written out (rather than `Caller`) or an `Annotated` `CognitoUser` is treated as a GraphQL argument, and building the schema fails. A resolver serving callers who may not be signed in should take the `AppSyncEvent` and check its `identity`.
+A resolver may have one parameter each of `AppSyncEvent`, `CognitoUser`, `IamCaller` and `Caller`. Two parameters of the same injected type raise `SchemaError`; `CognitoUser[Staff]` counts as a `CognitoUser`. Injected parameters are recognised by their exact annotation, so `CognitoUser | None`, `CognitoUser | IamCaller` written out (rather than `Caller`) or an `Annotated` `CognitoUser` is treated as a GraphQL argument, and building the schema fails. A resolver serving callers who may not be signed in should take the `AppSyncEvent` and check its `identity`.
 
 ### `CognitoUser` is recognised by its identity's keys
 
@@ -256,6 +256,18 @@ A docstring's sections are lines of only a name and a colon, such as `Args:`, wi
 ### Generating the files imports the app
 
 `pynamo-appsync` imports the router's module, which runs its module-level code, from the working directory. The module must import without the Lambda's runtime configuration, such as environment variables that only exist when deployed; read those with defaults, or after import. Type and field order follows the order resolvers are registered in, so the schema only changes when the code does.
+
+### Field middleware replaces the router's
+
+A field's `middleware=` replaces its router's list rather than adding to it, so a field needing one extra check lists the router's middleware too. `middleware=[]` runs none. An included router's `middleware` is fixed onto its fields without their own when it's included, as `default_auth` is, so changing either router's afterwards doesn't change fields already included, and nested routers' lists are never merged.
+
+### Middleware runs after the arguments are decoded
+
+Middleware runs after the authorisation check and after the event's arguments are decoded, so a malformed request raises `ArgumentError` without the middleware reading anything. It runs whether or not `enforce_auth` is on, and doesn't see the decoded arguments, only the `Request`. Middleware and resolvers are synchronous; coroutine functions raise `SchemaError` when registered.
+
+### Caller records are checked by type only
+
+`CognitoUser[Staff]` checks the attached record with `isinstance`, so the type must be a class or a union of classes; a generic alias such as `list[Staff]` raises `SchemaError`. The record's contents aren't validated, and attaching another record replaces the first. Only Cognito users carry a record. `request.caller` is built before middleware runs, so it doesn't carry the record; resolvers receive a copy of the user that does.
 
 ### `include_router` copies resolvers once
 

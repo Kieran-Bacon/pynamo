@@ -104,3 +104,44 @@ def test_none_is_not_a_return_type():
 
     with pytest.raises(SchemaError, match="must annotate the type it returns"):
         _ = Resolver(nothing, "Query", "nothing").return_annotation
+
+
+class Staff:
+    pass
+
+
+class ClientStaff:
+    pass
+
+
+@pytest.mark.parametrize(
+    "annotation", [CognitoUser[Staff], CognitoUser[Staff | ClientStaff]]
+)
+def test_users_with_records_are_injected(annotation):
+    def me(user, verbose: bool = False) -> str:
+        raise NotImplementedError
+
+    me.__annotations__["user"] = annotation
+    resolver = Resolver(me, "Query", "me")
+    assert list(resolver.injected) == ["user"]
+    assert list(resolver.arguments) == ["verbose"]
+
+
+def test_users_with_and_without_records_count_as_one_injected_type():
+    def twice(first: CognitoUser, second: CognitoUser[Staff]) -> str:
+        raise NotImplementedError
+
+    with pytest.raises(SchemaError, match="more than one CognitoUser parameter"):
+        _ = Resolver(twice, "Query", "twice").injected
+
+
+@pytest.mark.parametrize(
+    "record_type", [list[Staff], Annotated[Staff, "x"], Staff | list[Staff]]
+)
+def test_record_types_must_be_classes(record_type):
+    def me(user) -> str:
+        raise NotImplementedError
+
+    me.__annotations__["user"] = CognitoUser[record_type]
+    with pytest.raises(SchemaError, match="class or a union of classes"):
+        _ = Resolver(me, "Query", "me").injected

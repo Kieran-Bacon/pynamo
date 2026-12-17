@@ -203,6 +203,44 @@ def whoami(caller: Caller) -> str:
     return caller.user_arn
 ```
 
+### Caller records
+
+Router [middleware](#middleware) can attach the caller's own record, such as their row
+in a `Staff` table, with `request.attach_record(record)`. A resolver asking for
+`CognitoUser[Staff]` is passed the user carrying it as `user.record`, typed `Staff`, so
+the record is read once per event however many checks and resolvers use it:
+
+```python
+@router.mutation()
+def create_client(address: UKAddress, user: CognitoUser[Staff]) -> Client:
+    staff = user.record  # read and checked by the middleware
+    ...
+```
+
+Fields open to callers with different kinds of record name all of them, and branch on
+the record's type:
+
+```python
+@router.query()
+def devices(user: CognitoUser[Staff | ClientStaff]) -> list[Device]:
+    match user.record:
+        case Staff():
+            ...
+        case ClientStaff():
+            ...
+```
+
+If no record was attached, or it isn't an instance of the type named, the resolver isn't
+called and `CallerRecordError` is raised. The check is `isinstance` only, so the type
+must be a class or a union of classes, and the record's contents aren't validated. A
+plain `CognitoUser` isn't checked; its `record` is whatever was attached, or None.
+`CognitoUser[Staff]` counts as a `CognitoUser`, so a resolver can't ask for both.
+
+Only Cognito users carry a record: attaching one for another caller raises
+`NotCognitoUserError`. Attaching another record replaces the first. `request.caller` is
+built before middleware runs, so it doesn't carry the record; resolvers are passed a
+copy of the user that does.
+
 ### Devices
 
 ```python
@@ -321,12 +359,64 @@ Only fields limited to groups get a directive, `@aws_auth(cognito_groups: [...])
 `enforce_auth=False`, this leaves every field open to callers of the default mode, which
 can help while testing an API.
 
+## Middleware
+
+Middleware are checks run before every resolver of a router, such as refusing callers
+whose record is missing or deactivated. Each is a function given the `Request`, which
+has the `event` and the `caller`, and refuses the call by raising. They run in the order
+listed:
+
+```python
+class MixedGroupsError(GraphQLApiError):
+    """The caller's token holds both staff and client groups."""
+
+
+def refuse_mixed_groups(request: Request) -> None:
+    """Refuse tokens holding both staff and client groups."""
+    user = request.require_cognito_user()
+    if STAFF_GROUPS & set(user.groups) and CLIENT_GROUPS & set(user.groups):
+        raise MixedGroupsError("The token holds both staff and client groups")
+
+
+def load_caller(request: Request) -> None:
+    """Attach the caller's active Staff or ClientStaff record."""
+    user = request.require_cognito_user()
+    request.attach_record(read_active_record(user))
+
+
+router = Router(multi_auth=True, middleware=[refuse_mixed_groups, load_caller])
+```
+
+A field may list its own with `middleware=`, which replaces the router's rather than
+adding to it, or turn them off with `middleware=[]`:
+
+```python
+@router.query(middleware=[refuse_mixed_groups])
+def health() -> str: ...
+
+
+@router.query(middleware=[])
+def version() -> str: ...
+```
+
+Routers included in another pass their `middleware` to their fields that don't list
+their own, and fields of routers without any take the including router's, as with
+[default modes](#default-modes).
+
+For each event the router checks the caller's [authorisation](#authorisation), decodes
+the arguments, runs the middleware, and then calls the resolver, so a malformed request
+raises `ArgumentError` before middleware reads anything. Middleware is given only the
+`Request`, not the decoded arguments. It runs whether or not `enforce_auth` is on, and
+isn't involved in building the schema or the resolver manifest. Like resolvers, it must
+be synchronous; `async def` functions raise `SchemaError` when registered. Raise a `GraphQLApiError` subclass to refuse a call, so AppSync reports the
+reason by its class name, as with the authorisation errors.
+
 ## Combining routers
 
 Routers can be split across modules and combined with `include_router`, which copies
 the other router's resolvers. Names must not clash, and both routers must use the same
 name converter. Fields without their own `auth` take the included router's
-`default_auth`, or this router's if it has none.
+`default_auth`, or this router's if it has none, and likewise for `middleware`.
 
 ```python
 router = Router()
@@ -385,10 +475,12 @@ does. A router that can't be imported or published exits with status 2.
   doesn't allow.
 - `NotCognitoUserError`, `NotIamCallerError` and `UnsupportedCallerError`: a resolver
   asks for a `CognitoUser`, `IamCaller` or `Caller`, and the caller isn't one.
+- `CallerRecordError`: a resolver asks for a `CognitoUser[Staff]`, and the middleware
+  attached no `Staff` record.
 
 The authorisation and caller errors are also `PermissionError`s.
 
-Exceptions raised by resolvers, or by the router's checks, aren't caught. The Lambda
+Exceptions raised by resolvers, middleware, or the router's checks, aren't caught. The Lambda
 runtime reports them with the exception's class name as the `errorType` and its message
 as the `errorMessage`, and AppSync passes both to the client. Subclass `GraphQLApiError`
 for the app's own errors, so their names describe the failure.

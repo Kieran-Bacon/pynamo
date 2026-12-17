@@ -2,7 +2,9 @@
 
 A resolver parameter annotated `CognitoUser` is passed the caller, built from the event's
 identity, instead of being a GraphQL argument. Callers not signed in with a Cognito user
-pool raise `NotCognitoUserError`. `UserPools` names the pools an API accepts, so a user's
+pool raise `NotCognitoUserError`. Router middleware may attach the caller's own record,
+such as their row in a table, which a resolver asking for `CognitoUser[Staff]` reads as
+`user.record`. `UserPools` names the pools an API accepts, so a user's
 pool can be told apart by name rather than ID.
 
 Devices are managed with Cognito's admin APIs, as AppSync doesn't reliably pass the
@@ -13,7 +15,7 @@ on the pool: `cognito-idp:AdminListDevices`, `cognito-idp:AdminForgetDevice` and
 
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Self, cast
 
@@ -153,8 +155,11 @@ class CognitoDevice:
 
 
 @dataclass(frozen=True)
-class CognitoUser:
+class CognitoUser[R = object]:
     """The caller of an API authorised by a Cognito user pool.
+
+    `R` is the type of the record router middleware attached to the user, read as
+    `record`; a resolver asking for `CognitoUser[R]` is only passed a user carrying one.
 
     Attributes:
         sub: The user's unique, unchanging ID
@@ -164,6 +169,7 @@ class CognitoUser:
         user_pool_id: The ID of the user pool the user is in
         region: The AWS region of the user pool
         pool: The name the router gives the user pool, or None if it isn't named
+        _record: The record middleware attached to the user, or None
     """
 
     sub: str
@@ -173,6 +179,7 @@ class CognitoUser:
     user_pool_id: str
     region: str
     pool: str | None = None
+    _record: object = field(default=None, repr=False, compare=False)
 
     @classmethod
     def from_event(
@@ -204,6 +211,17 @@ class CognitoUser:
                 pool=user_pools.names.get(user_pool_id) if user_pools else None,
             )
         raise NotCognitoUserError("The caller isn't signed in with a Cognito user pool")
+
+    @property
+    def record(self) -> R:
+        """The record middleware attached to the user, of the type the resolver named.
+
+        A resolver asking for `CognitoUser[R]` is only passed a user carrying an `R`;
+        for a plain `CognitoUser` it may be None.
+        """
+        # The router checked the record against `R` before passing the user on
+        record = cast(R, self._record)
+        return record
 
     def devices(self) -> list[CognitoDevice]:
         """List the devices the user pool tracks for the user, across every page."""
