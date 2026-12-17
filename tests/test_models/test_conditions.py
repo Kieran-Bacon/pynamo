@@ -20,7 +20,7 @@ def query(order_model, table, render):
     """Query orders, returning the request with its key and filter rendered."""
 
     def query(*args, **kwargs):
-        next(order_model.query(*args, table=table, **kwargs))
+        order_model.query(*args, table=table, **kwargs)
         request = table.query.call_args.kwargs
         key = render(request["KeyConditionExpression"], is_key_condition=True)
         filter_expression = request.get("FilterExpression")
@@ -34,7 +34,7 @@ def scan_filter(table, render):
     """Scan a model's items, returning the request's filter rendered."""
 
     def scan_filter(model, *args, **kwargs):
-        next(model.scan(*args, table=table, **kwargs))
+        model.scan(*args, table=table, **kwargs)
         return render(table.scan.call_args.kwargs["FilterExpression"])
 
     return scan_filter
@@ -54,12 +54,10 @@ def test_between_bounds_are_formatted_for_the_selected_index(table):
                 ],
             )
 
-    page = next(
-        AuditLog.query(
-            {"user_id": "user-1", "timestamp": Between("2020", "2022")},
-            index_name="GSI1",
-            table=table,
-        )
+    page = AuditLog.query(
+        {"user_id": "user-1", "timestamp": Between("2020", "2022")},
+        index_name="GSI1",
+        table=table,
     )
 
     assert page.items == []
@@ -160,9 +158,9 @@ def test_filter_only_comparator_on_the_sort_key(query):
 
 def test_partition_key_values_are_required(order_model, table: Mock):
     with pytest.raises(ValueError, match="missing attribute order_id"):
-        next(order_model.query({"customer_id": "c1"}, "GSI1", table=table))
+        order_model.query({"customer_id": "c1"}, "GSI1", table=table)
     with pytest.raises(ValueError, match="must be plain values"):
-        next(order_model.query({"customer_id": BeginsWith("c")}, table=table))
+        order_model.query({"customer_id": BeginsWith("c")}, table=table)
 
 
 def test_scan_without_values_matches_primary_key_prefixes(order_model, scan_filter):

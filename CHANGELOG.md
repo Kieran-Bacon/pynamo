@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- `DynamoModel.query`, `DynamoModel.scan` and `DynamoCollection.query` send one DynamoDB request and return its `Page` (or `CollectionPage`), rather than yielding every page, so a resolver can return `Post.query(..., start_token=token)` directly. This is a breaking change: code iterating over them should use the new `*_pages` methods.
+
+### Added
+
+- `DynamoModel.query_pages`, `DynamoModel.scan_pages` and `DynamoCollection.query_pages`, which iterate over a page per request until DynamoDB has no more.
+
+### Fixed
+
+- Invalid query and scan arguments, such as a missing partition key value or a `limit` below 1, raise when the method is called, rather than when the first page is read.
+
 ## [0.1.0b7] - 2026-12-01
 
 ### Added
