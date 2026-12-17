@@ -63,7 +63,6 @@ nav:
       - GraphQL API: api.md
       - Streams: streams.md
       - Types: types.md
-  - Considerations: CONSIDERATIONS.md
   - API reference:
       - pynamo.models: reference/models.md
       - pynamo.api: reference/api.md

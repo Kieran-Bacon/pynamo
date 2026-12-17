@@ -3,8 +3,9 @@
 A `Resolver` records a function and how it appears in the schema. Its parameters are
 the field's GraphQL arguments, except those annotated with an injected type, which are
 built from the invoking event instead: `AppSyncEvent` is passed the event itself, and
-`CognitoUser`, `IamCaller` and `Caller` the caller. A resolver may also list the
-authorisation modes allowed to call it. Annotations are resolved on first use rather
+`CognitoUser`, `IamCaller` and `Caller` the caller. `CognitoUser[Staff]` is passed a user
+carrying the `Staff` record middleware attached. A resolver may also list the
+authorisation modes allowed to call it, and the middleware run before it. Annotations are resolved on first use rather
 than when the function is registered, so they can reference classes defined after it.
 """
 
@@ -16,7 +17,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, NamedTuple
 
 from .auth import FieldAuth
-from .callers import Caller, CognitoUser, IamCaller, Request
+from .callers import Caller, CognitoUser, IamCaller, Middleware, Request
 from .docstrings import Docstring, parse_docstring
 from .errors import SchemaError
 from .events import AppSyncEvent
@@ -31,6 +32,31 @@ _INJECTED: dict[Any, Callable[[Request], Any]] = {
     Caller: Request.require_caller,
 }
 """Each type passed to a parameter from the request, with how it's built from it."""
+
+
+def _record_builder(name: str, hint: Any) -> Callable[[Request], Any]:
+    """Build how a `CognitoUser[R]` parameter is passed its user, checking the record.
+
+    Args:
+        name: The resolver's GraphQL name, for the error message
+        hint: The parameter's annotation, `CognitoUser` itself or parametrised
+
+    Raises:
+        SchemaError: If `R` isn't a class or a union of classes
+    """
+    (record_type,) = typing.get_args(hint) or (None,)
+    if record_type is None:
+        return Request.require_cognito_user
+    # The record is checked with `isinstance`, which only classes and their unions allow
+    classes = typing.get_args(record_type) or (record_type,)
+    if typing.get_origin(record_type) not in (None, typing.Union) or not all(
+        isinstance(cls, type) for cls in classes
+    ):
+        raise SchemaError(
+            f"Resolver {name!r} must name a class or a union of classes as its "
+            f"CognitoUser record type, not {record_type!r}"
+        )
+    return functools.partial(Request.require_cognito_user, record_type=record_type)
 
 
 class Argument(NamedTuple):
@@ -58,6 +84,8 @@ class Resolver:
         deprecation_reason: Why the field is deprecated, or None if it isn't
         auth: The authorisation modes allowed to call the field, or None to use the
             router's default
+        middleware: The middleware run before the resolver, in order, or None to use
+            the router's
     """
 
     func: Callable[..., Any]
@@ -66,6 +94,7 @@ class Resolver:
     description: str | None = None
     deprecation_reason: str | None = None
     auth: FieldAuth | None = None
+    middleware: tuple[Middleware, ...] | None = None
 
     @functools.cached_property
     def _hints(self) -> dict[str, Any]:
@@ -110,17 +139,22 @@ class Resolver:
 
         Raises:
             SchemaError: If more than one parameter is annotated with the same
-                injected type
+                injected type, or a `CognitoUser` names a record type that isn't a
+                class or a union of classes
         """
         injected = {}
         for injected_type, build in _INJECTED.items():
+            # `CognitoUser[R]` is matched by its origin, `CognitoUser`
             names = [
                 name
                 for name in self._parameters
-                if self._hints.get(name) is injected_type
+                if (typing.get_origin(hint := self._hints.get(name)) or hint)
+                is injected_type
             ]
             # Each injected type may be asked for once, as a second copy is redundant
-            if len(names) == 1:
+            if len(names) == 1 and injected_type is CognitoUser:
+                injected[names[0]] = _record_builder(self.name, self._hints[names[0]])
+            elif len(names) == 1:
                 injected[names[0]] = build
             elif names:
                 raise SchemaError(

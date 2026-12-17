@@ -12,14 +12,15 @@ router is then used as the Lambda handler:
         return router(event, context)
 
 Each event names the field it resolves, so it's dispatched straight to that field's
-resolver; the GraphQL query isn't parsed or executed again. `sdl()` prints the schema
+resolver; the GraphQL query isn't parsed or executed again. Middleware registered on the
+router runs before each resolver, to refuse callers or attach their record. `sdl()` prints the schema
 to deploy the AppSync API with.
 """
 
 import dataclasses
 import inspect
 import logging
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from types import FunctionType
 from typing import Any, Protocol
 
@@ -27,7 +28,7 @@ from graphql import GraphQLSchema
 from pydantic.alias_generators import to_camel
 
 from .auth import AuthMode, FieldAuth
-from .callers import Request
+from .callers import Middleware, Request
 from .codec import decode_arguments, encode_result
 from .cognito import UserPools
 from .errors import ResolverNotFoundError, SchemaError
@@ -46,6 +47,27 @@ class _Decorator(Protocol):
         ...
 
 
+def _middleware_of(
+    middleware: Sequence[Middleware] | None,
+) -> tuple[Middleware, ...] | None:
+    """Gather the middleware given to a decorator or router, keeping None as None.
+
+    An empty sequence is kept, as it turns off the inherited middleware.
+
+    Raises:
+        SchemaError: If an item isn't callable, or is a coroutine function
+    """
+    if middleware is None:
+        return None
+    for item in middleware:
+        if not callable(item):
+            raise SchemaError(f"middleware must list callables, not {item!r}")
+        # Middleware is called synchronously, so a coroutine would never run
+        if inspect.iscoroutinefunction(item):
+            raise SchemaError(f"Middleware {item!r} must not be async")
+    return tuple(middleware)
+
+
 class Router:
     """Registers resolvers for an AppSync API and resolves its Lambda events.
 
@@ -59,6 +81,8 @@ class Router:
             modes before it runs
         multi_auth: Whether the API has authorisation modes besides its Cognito user
             pool, which changes the directives printed
+        middleware: The middleware run, in order, before resolvers that don't list
+            their own, or None
         _resolvers: Each resolver, by its root type and GraphQL name
         _schema: The schema built from the resolvers, until another is registered
         _pools_checked: Whether the pool names the resolvers use have been checked since
@@ -73,6 +97,7 @@ class Router:
         default_auth: Collection[AuthMode] | None = None,
         enforce_auth: bool = True,
         multi_auth: bool = False,
+        middleware: Sequence[Middleware] | None = None,
     ) -> None:
         """Create a router.
 
@@ -90,9 +115,14 @@ class Router:
             multi_auth: Whether the API has authorisation modes besides its Cognito
                 user pool, which must be the default mode. Directives are then printed
                 for every mode, rather than only `@aws_auth` for groups
+            middleware: Checks run in order before resolvers that don't list their
+                own, after the caller is authorised. Each is given the `Request`, and
+                refuses the call by raising. Routers included in this one pass their
+                resolvers this middleware unless they have their own
 
         Raises:
-            SchemaError: If `default_auth` is empty or holds something other than modes
+            SchemaError: If `default_auth` is empty or holds something other than modes,
+                or `middleware` holds something other than synchronous callables
             ValueError: If two user pool names share an ID
         """
         # `str` returns a string unchanged, so it keeps the Python names
@@ -101,6 +131,7 @@ class Router:
         self.default_auth = FieldAuth.of(default_auth)
         self.enforce_auth = enforce_auth
         self.multi_auth = multi_auth
+        self.middleware = _middleware_of(middleware)
         self._resolvers: dict[tuple[str, str], Resolver] = {}
         self._schema: GraphQLSchema | None = None
         self._pools_checked = False
@@ -129,13 +160,16 @@ class Router:
         description: str | None,
         deprecation_reason: str | None,
         auth: Collection[AuthMode] | None,
+        middleware: Sequence[Middleware] | None,
     ) -> _Decorator:
         """Create a decorator registering a function as a field of `operation`.
 
         Raises:
-            SchemaError: If `auth` is empty or holds something other than modes
+            SchemaError: If `auth` is empty or holds something other than modes, or
+                `middleware` holds something other than synchronous callables
         """
         field_auth = FieldAuth.of(auth)
+        field_middleware = _middleware_of(middleware)
 
         def register[F: FunctionType](func: F) -> F:
             """Register `func` as a resolver and return it unchanged.
@@ -155,6 +189,7 @@ class Router:
                     description=description,
                     deprecation_reason=deprecation_reason,
                     auth=field_auth,
+                    middleware=field_middleware,
                 )
             )
             return func
@@ -186,6 +221,7 @@ class Router:
         description: str | None = None,
         deprecation_reason: str | None = None,
         auth: Collection[AuthMode] | None = None,
+        middleware: Sequence[Middleware] | None = None,
     ) -> _Decorator:
         """Register a function as a field of `Query`.
 
@@ -197,11 +233,16 @@ class Router:
             auth: The authorisation modes allowed to call the field, such as
                 `[Cognito(pools=["staff"]), Iam()]`; defaults to the router's
                 `default_auth`
+            middleware: The middleware run before the resolver, replacing the
+                router's; defaults to the router's `middleware`, and `[]` runs none
 
         Raises:
-            SchemaError: If `auth` is empty or holds something other than modes
+            SchemaError: If `auth` is empty or holds something other than modes, or
+                `middleware` holds something other than synchronous callables
         """
-        return self._register("Query", name, description, deprecation_reason, auth)
+        return self._register(
+            "Query", name, description, deprecation_reason, auth, middleware
+        )
 
     def mutation(
         self,
@@ -210,6 +251,7 @@ class Router:
         description: str | None = None,
         deprecation_reason: str | None = None,
         auth: Collection[AuthMode] | None = None,
+        middleware: Sequence[Middleware] | None = None,
     ) -> _Decorator:
         """Register a function as a field of `Mutation`.
 
@@ -221,18 +263,24 @@ class Router:
             auth: The authorisation modes allowed to call the field, such as
                 `[Cognito(pools=["staff"]), Iam()]`; defaults to the router's
                 `default_auth`
+            middleware: The middleware run before the resolver, replacing the
+                router's; defaults to the router's `middleware`, and `[]` runs none
 
         Raises:
-            SchemaError: If `auth` is empty or holds something other than modes
+            SchemaError: If `auth` is empty or holds something other than modes, or
+                `middleware` holds something other than synchronous callables
         """
-        return self._register("Mutation", name, description, deprecation_reason, auth)
+        return self._register(
+            "Mutation", name, description, deprecation_reason, auth, middleware
+        )
 
     def include_router(self, router: Router) -> None:
         """Add another router's resolvers to this one.
 
         The resolvers are copied, so ones registered on `router` afterwards aren't
         included. Resolvers without their own authorisation modes take `router`'s
-        `default_auth` if it has one, and otherwise this router's.
+        `default_auth` if it has one, and otherwise this router's; likewise resolvers
+        without their own middleware take `router`'s `middleware`.
 
         Raises:
             SchemaError: If the routers convert names differently, or a resolver's
@@ -245,6 +293,8 @@ class Router:
             # The nearest router's default wins, so fix the included router's on now
             if resolver.auth is None and router.default_auth is not None:
                 resolver = dataclasses.replace(resolver, auth=router.default_auth)
+            if resolver.middleware is None and router.middleware is not None:
+                resolver = dataclasses.replace(resolver, middleware=router.middleware)
             self._add(resolver)
 
     def schema(self) -> GraphQLSchema:
@@ -310,8 +360,12 @@ class Router:
             NotCognitoUserError: If the resolver asks for a `CognitoUser`, and the
                 caller isn't one; likewise `NotIamCallerError` and
                 `UnsupportedCallerError` for `IamCaller` and `Caller`
+            CallerRecordError: If the resolver asks for a `CognitoUser[R]`, and the
+                middleware attached no `R` record
             SchemaError: On the first event, if a resolver names a user pool the router
                 has no ID for
+
+        Middleware may raise any exception of its own to refuse the call.
         """
         info = event["info"]
         log.info("Resolving %s.%s", info["parentTypeName"], info["fieldName"])
@@ -334,6 +388,13 @@ class Router:
         kwargs = decode_arguments(
             resolver, event.get("arguments") or {}, self.name_converter
         )
+        # Run the checks, which may attach the caller's record, once arguments are valid
+        middleware = (
+            resolver.middleware if resolver.middleware is not None else self.middleware
+        )
+        for check in middleware or ():
+            check(request)
+
         # Add the parameters built from the request, such as the event or the caller
         for name, build in resolver.injected.items():
             kwargs[name] = build(request)

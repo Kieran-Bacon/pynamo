@@ -123,3 +123,19 @@ def test_required_callers_raise_typed_errors():
 def test_iam_caller_requires_an_iam_identity():
     with pytest.raises(NotIamCallerError):
         IamCaller.from_event(_event(_cognito_identity("eu-west-2_Staff")))
+
+
+def test_records_attach_to_the_cognito_user_passed_on():
+    request = Request(_event(_cognito_identity("eu-west-2_Staff")), _POOLS)
+    request.attach_record("record")
+
+    assert request.require_cognito_user(str).record == "record"
+    # The cached caller is left as built, without the record
+    assert isinstance(request.caller, CognitoUser) and request.caller.record is None
+
+
+def test_only_cognito_users_carry_records():
+    request = Request(_event(_IAM_IDENTITY), _POOLS)
+
+    with pytest.raises(NotCognitoUserError, match="carry a record"):
+        request.attach_record("record")

@@ -9,14 +9,17 @@ from pynamo.api import (
     AppSyncEvent,
     ArgumentError,
     Caller,
+    CallerRecordError,
     Cognito,
     CognitoUser,
     ForbiddenError,
     GraphQLApiError,
     Iam,
     IamCaller,
+    Middleware,
     NotCognitoUserError,
     NotIamCallerError,
+    Request,
     ResolverNotFoundError,
     Router,
     SchemaError,
@@ -569,3 +572,222 @@ def test_auth_errors_are_named_for_their_cause(auth_router):
         str(raised.value)
         == "Query.staffOnly isn't available to users of the 'client' user pool"
     )
+
+
+# Middleware
+
+
+class Staff(pydantic.BaseModel):
+    name: str
+
+
+class ClientStaff(pydantic.BaseModel):
+    company: str
+
+
+class MixedTokenError(GraphQLApiError):
+    """A caller's token holds both staff and client groups."""
+
+
+def _recorder(calls: list[str], name: str) -> Middleware:
+    """Create middleware noting its name in `calls` each time it runs."""
+
+    def record(request: Request) -> None:
+        calls.append(name)
+
+    return record
+
+
+def _load(record: object, calls: list[str] | None = None) -> Middleware:
+    """Create middleware attaching `record` to the caller, noting each load."""
+
+    def load(request: Request) -> None:
+        if calls is not None:
+            calls.append("load")
+        request.attach_record(record)
+
+    return load
+
+
+def test_middleware_runs_in_order_before_the_resolver():
+    calls: list[str] = []
+    router = Router(middleware=[_recorder(calls, "first"), _recorder(calls, "second")])
+
+    @router.query()
+    def ping() -> str:
+        calls.append("resolver")
+        return "pong"
+
+    assert _call(router, "ping", None) == "pong"
+    assert calls == ["first", "second", "resolver"]
+
+
+def test_middleware_runs_after_auth():
+    calls: list[str] = []
+    router = Router(user_pools=_POOLS, middleware=[_recorder(calls, "check")])
+    _ping(router, auth=[Cognito(pools=["staff"])])
+
+    with pytest.raises(UserPoolNotAllowedError):
+        _call(router, "ping", _client())
+    assert calls == []
+
+
+def test_middleware_runs_after_arguments_are_decoded(router):
+    calls: list[str] = []
+    router.middleware = (_recorder(calls, "check"),)
+
+    with pytest.raises(ArgumentError):
+        router(_event("Query", "getUser", {}, ["name"]))
+    assert calls == []
+
+
+def test_middleware_refuses_calls_by_raising():
+    calls: list[str] = []
+
+    def refuse_mixed_tokens(request: Request) -> None:
+        raise MixedTokenError("The token holds staff and client groups")
+
+    router = Router(middleware=[refuse_mixed_tokens, _recorder(calls, "after")])
+
+    @router.query()
+    def ping() -> str:
+        calls.append("resolver")
+        return "pong"
+
+    with pytest.raises(MixedTokenError, match="staff and client"):
+        _call(router, "ping", _staff())
+    assert calls == []
+
+
+def test_fields_override_or_opt_out_of_the_routers_middleware():
+    calls: list[str] = []
+    router = Router(middleware=[_recorder(calls, "router")])
+    _ping(router, "inherits")
+    _ping(router, "overrides", middleware=[_recorder(calls, "field")])
+    _ping(router, "optsOut", middleware=[])
+
+    for field in ("inherits", "overrides", "optsOut"):
+        _call(router, field, None)
+    assert calls == ["router", "field"]
+
+
+def test_included_routers_pass_their_middleware_down():
+    calls: list[str] = []
+    child = Router(middleware=[_recorder(calls, "child")])
+    _ping(child, "childField")
+    _ping(child, "ownField", middleware=[_recorder(calls, "own")])
+    bare = Router()
+    _ping(bare, "bareField")
+    parent = Router(middleware=[_recorder(calls, "parent")])
+    parent.include_router(child)
+    parent.include_router(bare)
+
+    for field in ("childField", "ownField", "bareField"):
+        _call(parent, field, None)
+    assert calls == ["child", "own", "parent"]
+
+
+def test_middleware_carries_through_several_levels_of_inclusion():
+    calls: list[str] = []
+    grandchild = Router()
+    _ping(grandchild)
+    child = Router(middleware=[_recorder(calls, "child")])
+    child.include_router(grandchild)
+    parent = Router(middleware=[_recorder(calls, "parent")])
+    parent.include_router(child)
+
+    _call(parent, "ping", None)
+    assert calls == ["child"]
+
+
+def test_records_reach_the_resolver_read_once():
+    calls: list[str] = []
+    router = Router(middleware=[_load(Staff(name="Ada"), calls)])
+
+    @router.query()
+    def me(user: CognitoUser[Staff]) -> str:
+        return user.record.name
+
+    assert _call(router, "me", _staff()) == "Ada"
+    assert calls == ["load"]
+
+
+@pytest.mark.parametrize(
+    ("record", "expected"),
+    [(Staff(name="Ada"), "staff Ada"), (ClientStaff(company="Acme"), "client of Acme")],
+)
+def test_records_of_several_types_are_branched_on(record, expected):
+    router = Router(middleware=[_load(record)])
+
+    @router.query()
+    def me(user: CognitoUser[Staff | ClientStaff]) -> str:
+        match user.record:
+            case Staff(name=name):
+                return f"staff {name}"
+            case ClientStaff(company=company):
+                return f"client of {company}"
+
+    assert _call(router, "me", _staff()) == expected
+
+
+def test_missing_records_fail_clearly():
+    router = Router()
+
+    @router.query()
+    def me(user: CognitoUser[Staff]) -> str:
+        return user.record.name
+
+    with pytest.raises(
+        CallerRecordError, match="type Staff, but the middleware attached none"
+    ):
+        _call(router, "me", _staff())
+
+
+def test_records_of_the_wrong_type_fail_clearly():
+    router = Router(middleware=[_load(ClientStaff(company="Acme"))])
+
+    @router.query()
+    def me(user: CognitoUser[Staff]) -> str:
+        return user.record.name
+
+    with pytest.raises(
+        CallerRecordError, match="type Staff, but the middleware attached ClientStaff"
+    ):
+        _call(router, "me", _staff())
+
+
+def test_plain_cognito_users_need_no_record():
+    router = Router()
+
+    @router.query()
+    def me(user: CognitoUser) -> str:
+        return user.username
+
+    assert _call(router, "me", _staff()) == "ada"
+
+
+def test_middleware_leaves_the_schema_and_manifest_unchanged():
+    def build(middleware: list[Middleware] | None) -> Router:
+        router = Router(middleware=middleware)
+
+        @router.query(middleware=[] if middleware else None)
+        def me(user: CognitoUser[Staff]) -> str:
+            return user.record.name
+
+        return router
+
+    plain, checked = build(None), build([_load(Staff(name="Ada"))])
+    assert checked.sdl() == plain.sdl()
+    assert checked.resolver_manifest() == plain.resolver_manifest()
+
+
+async def _async_check(request: Request) -> None:
+    """Middleware that can't be run, as it's a coroutine function."""
+
+
+@pytest.mark.parametrize("middleware", [[_async_check], ["not callable"]])
+def test_middleware_must_be_synchronous_callables(middleware):
+    with pytest.raises(SchemaError, match="middleware|Middleware"):
+        Router(middleware=middleware)
+    with pytest.raises(SchemaError, match="middleware|Middleware"):
+        Router().query(middleware=middleware)

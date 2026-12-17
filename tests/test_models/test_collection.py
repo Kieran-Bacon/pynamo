@@ -3,6 +3,7 @@
 from typing import ClassVar
 from unittest.mock import Mock
 
+import botocore.exceptions
 import pytest
 
 from pynamo.models import DynamoModel, KeyPair, PrimaryIndex, single_table_indexes
@@ -249,3 +250,19 @@ def test_query_uses_the_models_shared_default_table(table):
     Note.default_table(Mock())
     with pytest.raises(ValueError, match="different default tables"):
         DynamoCollection(Profile, Note).query({"user_id": "u1"})
+
+
+def test_a_rejected_query_is_a_value_error(table):
+    rejection = botocore.exceptions.ClientError(
+        {"Error": {"Code": "ValidationException", "Message": "bad request"}}, "Query"
+    )
+    table.query.side_effect = rejection
+    collection = DynamoCollection(User, Post)
+
+    with pytest.raises(ValueError, match="ValidationException bad request") as raised:
+        collection.query({"user_id": "u1"}, table=table)
+    assert raised.value.__cause__ is rejection
+
+    # The pages form raises the same error once iterated
+    with pytest.raises(ValueError, match="ValidationException bad request"):
+        next(collection.query_pages({"user_id": "u1"}, table=table))
