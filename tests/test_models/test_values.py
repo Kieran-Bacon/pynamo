@@ -145,15 +145,13 @@ def test_update_sends_converted_values(table):
 
 
 def test_query_filters_compare_against_converted_values(table):
-    next(
-        Reading.query(
-            {
-                "sensor_id": "s1",
-                "value": GreaterThan(1.5),
-                "calibrated": datetime.date(2025, 12, 1),
-            },
-            table=table,
-        )
+    Reading.query(
+        {
+            "sensor_id": "s1",
+            "value": GreaterThan(1.5),
+            "calibrated": datetime.date(2025, 12, 1),
+        },
+        table=table,
     )
 
     filter_expression = table.query.call_args.kwargs["FilterExpression"]
@@ -164,7 +162,7 @@ def test_query_filters_compare_against_converted_values(table):
 
 
 def test_scan_converts_every_comparator_operand(table):
-    next(Reading.scan({"value": In((0.5, 1.5))}, table=table))
+    Reading.scan({"value": In((0.5, 1.5))}, table=table)
 
     filter_expression = table.scan.call_args.kwargs["FilterExpression"]
     assert _condition_values(filter_expression)[-2:] == [
@@ -174,7 +172,7 @@ def test_scan_converts_every_comparator_operand(table):
 
 
 def test_template_key_conditions_keep_the_original_operand(table):
-    next(Reading.query({"sensor_id": "s1", "taken": GreaterThan(TAKEN)}, table=table))
+    Reading.query({"sensor_id": "s1", "taken": GreaterThan(TAKEN)}, table=table)
 
     # The datetime is formatted into the key text, not converted first
     key_condition = table.query.call_args.kwargs["KeyConditionExpression"]
@@ -191,7 +189,7 @@ def test_float_column_keys_are_sent_as_decimals(table):
     }
 
     Level.get({"tank_id": "t1", "level": 0.1}, table=table)
-    next(Level.query({"tank_id": "t1", "level": GreaterThan(0.5)}, table=table))
+    Level.query({"tank_id": "t1", "level": GreaterThan(0.5)}, table=table)
 
     assert table.get_item.call_args.kwargs["Key"] == {
         "tank_id": "t1",

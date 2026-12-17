@@ -95,7 +95,7 @@ class User(DynamoModel):
     @property
     def posts(self) -> list[Post]:
         """The user's posts; only queried when a request selects them."""
-        pages = Post.query({"user_id": self.user_id})
+        pages = Post.query_pages({"user_id": self.user_id})
         return [post for page in pages for post in page.items]
 ```
 

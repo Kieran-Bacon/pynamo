@@ -193,17 +193,29 @@ likewise be left out for a single-item model: `Settings.remove()`.
 
 ### `query`
 
-`query` builds the key condition from attribute values, and turns any remaining values into filters. A value is either a plain value, which matches by equality, or a comparator from `pynamo.models.conditions`. It yields one `Page` per DynamoDB request:
+`query` builds the key condition from attribute values, and turns any remaining values into filters. A value is either a plain value, which matches by equality, or a comparator from `pynamo.models.conditions`. It sends one DynamoDB request and returns its `Page`, whose `token` is passed back as `start_token` for the next, as an API resolver does:
 
 ```python
+from pynamo.models import Page
 from pynamo.models.conditions import Between
 
-for page in Order.query({"customer_id": "c1", "date": Between("2024-01", "2024-03")}):
+
+@router.query()
+def orders(customer_id: str, token: dict | None = None) -> Page[Order]:
+    return Order.query({"customer_id": customer_id}, limit=20, start_token=token)
+```
+
+`query_pages` takes the same arguments and iterates over a page per request, until DynamoDB has no more:
+
+```python
+for page in Order.query_pages({"customer_id": "c1", "date": Between("2024-01", "2024-03")}):
     for order in page.items:
         ...
     for invalid in page.errors:
         ...
 ```
+
+Both check their arguments when called, so a mistake raises straight away; `query_pages` sends each request only as it's iterated to.
 
 The key condition is built like this:
 
@@ -238,10 +250,12 @@ On the sort key, a comparator compares key text, not attribute values, so `9` so
 
 ### `scan`
 
-`scan` takes the same `values` as `query`, but every value becomes a filter, and `values` is optional. Items are also filtered to the model's own by the text its primary keys start with (see [Considerations](#scans-match-item-types-by-key-prefix)). It takes the same arguments as `query`, except `scan_forward`; `index_name` scans a secondary index.
+`scan` takes the same `values` as `query`, but every value becomes a filter, and `values` is optional. Items are also filtered to the model's own by the text its primary keys start with (see [Considerations](#scans-match-item-types-by-key-prefix)). It takes the same arguments as `query`, except `scan_forward`; `index_name` scans a secondary index. Like `query`, it returns one request's `Page`, and `scan_pages` iterates over every page:
 
 ```python
-for page in Order.scan({"status": "open"}):
+page = Order.scan({"status": "open"}, limit=100)
+
+for page in Order.scan_pages({"status": "open"}):
     ...
 ```
 
@@ -254,7 +268,7 @@ from pynamo.models.collection import DynamoCollection
 
 user_models = DynamoCollection(User, Post)
 
-for page in user_models.query({"user_id": "u1"}):
+for page in user_models.query_pages({"user_id": "u1"}):
     for user in page[User]:
         ...
     for post in page[Post]:
@@ -263,7 +277,7 @@ for page in user_models.query({"user_id": "u1"}):
 
 Each page is a `CollectionPage`. Indexing it with a model gives that model's items as a list, typed as that model, in the order DynamoDB returned them. Every model in the collection has a list, which is empty when the page has none of its items, and a model that isn't in the collection raises `KeyError`. The page also has `items`, every model in the order returned, and the same `errors` and `token` as a model's pages.
 
-`query` takes the same `index_name`, `table`, `limit`, `scan_forward`, `consistent_read` and `start_token` arguments as `DynamoModel.query`. Without a `table`, every model must have the same default table. For now, `values` can only hold the partition key's attributes, and every model must build the same partition key from them: the same key attribute and the same key text. Sort key conditions and filters differ between models, so they aren't supported yet.
+As with a model, `query` returns one request's page and `query_pages` iterates over every page. Both take the same `index_name`, `table`, `limit`, `scan_forward`, `consistent_read` and `start_token` arguments as `DynamoModel.query`. Without a `table`, every model must have the same default table. For now, `values` can only hold the partition key's attributes, and every model must build the same partition key from them: the same key attribute and the same key text. Sort key conditions and filters differ between models, so they aren't supported yet.
 
 Each item is matched to a model by the literal text its primary keys start with, e.g. `PROFILE` for `User` and `POST#` for `Post`. The query filters out items of models that aren't in the collection. The collection raises when it's created if two models' prefixes overlap, so an item could belong to either, or if the models store their primary keys under different attributes.
 
@@ -278,7 +292,8 @@ Each page has:
   `start_token` to resume later.
 
 `limit` is passed to DynamoDB as `Limit` on each request. DynamoDB applies it before
-filtering, so a page can hold fewer items than `limit`.
+filtering, so a page can hold fewer items than `limit`, even none, while its `token` says
+there are more (see [CONSIDERATIONS.md](CONSIDERATIONS.md)).
 
 ## Considerations
 

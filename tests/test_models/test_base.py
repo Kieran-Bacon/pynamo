@@ -77,9 +77,9 @@ def test_meta_table_is_the_default_table():
 
 def test_query_rejects_unknown_attributes_and_indexes(order_model, table):
     with pytest.raises(TypeError, match="colour"):
-        next(order_model.query({"customer_id": "c1", "colour": "red"}, table=table))
+        order_model.query({"customer_id": "c1", "colour": "red"}, table=table)
     with pytest.raises(ValueError, match="no index named 'GSI9'"):
-        next(order_model.query({"customer_id": "c1"}, "GSI9", table=table))
+        order_model.query({"customer_id": "c1"}, "GSI9", table=table)
 
 
 def test_query_attributes_can_share_names_with_parameters(table, render):
@@ -91,12 +91,10 @@ def test_query_attributes_can_share_names_with_parameters(table, render):
         class Meta:
             indexes = single_table_indexes(base=("TABLE#{table}", "LIMIT#{limit}"))
 
-    next(
-        Setting.query(
-            {"table": "t1", "limit": GreaterThanOrEqual(5), "index_name": "i1"},
-            table=table,
-            limit=10,
-        )
+    Setting.query(
+        {"table": "t1", "limit": GreaterThanOrEqual(5), "index_name": "i1"},
+        table=table,
+        limit=10,
     )
     request = table.query.call_args.kwargs
 
@@ -108,7 +106,7 @@ def test_query_attributes_can_share_names_with_parameters(table, render):
     assert render(request["FilterExpression"]) == "index_name = 'i1'"
 
 
-def test_query_yields_a_page_per_request_until_there_is_no_token(
+def test_query_pages_yields_a_page_per_request_until_there_is_no_token(
     order_model, order_item, table
 ):
     table.query.side_effect = [
@@ -116,7 +114,7 @@ def test_query_yields_a_page_per_request_until_there_is_no_token(
         {"Items": [order_item(), order_item()]},
     ]
 
-    pages = list(order_model.query({"customer_id": "c1"}, table=table, limit=3))
+    pages = list(order_model.query_pages({"customer_id": "c1"}, table=table, limit=3))
 
     # Each request passes the limit straight to DynamoDB and resumes from the last
     first_request, second_request = (call.kwargs for call in table.query.call_args_list)
@@ -131,11 +129,41 @@ def test_query_yields_a_page_per_request_until_there_is_no_token(
     assert [page.token for page in pages] == [{"PK": "a"}, None]
 
 
+def test_query_sends_one_request_and_returns_its_page(order_model, order_item, table):
+    table.query.return_value = {
+        "Items": [order_item()],
+        "LastEvaluatedKey": {"PK": "a"},
+    }
+
+    page = order_model.query(
+        {"customer_id": "c1"}, table=table, start_token={"PK": "z"}
+    )
+
+    # Only one request is sent, resumed from the token given, and its token returned
+    table.query.assert_called_once()
+    assert table.query.call_args.kwargs["ExclusiveStartKey"] == {"PK": "z"}
+    assert len(page.items) == 1
+    assert page.token == {"PK": "a"}
+
+
+def test_query_pages_checks_its_arguments_before_being_iterated(order_model, table):
+    with pytest.raises(ValueError, match="limit must be a positive integer"):
+        order_model.query_pages({"customer_id": "c1"}, table=table, limit=0)
+    with pytest.raises(TypeError, match="colour"):
+        order_model.query_pages({"customer_id": "c1", "colour": "red"}, table=table)
+
+    # Nothing is requested until the pages are iterated
+    pages = order_model.query_pages({"customer_id": "c1"}, table=table)
+    table.query.assert_not_called()
+    list(pages)
+    table.query.assert_called_once()
+
+
 def test_query_collects_invalid_items_on_the_page(order_model, order_item, table):
     invalid = order_item(total="lots")
     table.query.return_value = {"Items": [order_item(), invalid]}
 
-    page = next(order_model.query({"customer_id": "c1"}, table=table))
+    page = order_model.query({"customer_id": "c1"}, table=table)
 
     # The valid item is still returned alongside the failure
     assert len(page.items) == 1
@@ -452,15 +480,13 @@ def test_remove_requires_the_key_attributes(order_model, table):
 
 
 def test_scan_passes_request_options_to_dynamodb(order_model, table):
-    next(
-        order_model.scan(
-            {"status": "open"},
-            "GSI1",
-            table=table,
-            limit=5,
-            consistent_read=True,
-            start_token={"PK": "a"},
-        )
+    order_model.scan(
+        {"status": "open"},
+        "GSI1",
+        table=table,
+        limit=5,
+        consistent_read=True,
+        start_token={"PK": "a"},
     )
     request = table.scan.call_args.kwargs
     assert request["IndexName"] == "GSI1"
@@ -471,21 +497,41 @@ def test_scan_passes_request_options_to_dynamodb(order_model, table):
 
 def test_scan_rejects_unknown_attributes_indexes_and_limits(order_model, table):
     with pytest.raises(TypeError, match="colour"):
-        next(order_model.scan({"colour": "red"}, table=table))
+        order_model.scan({"colour": "red"}, table=table)
     with pytest.raises(ValueError, match="no index named 'GSI9'"):
-        next(order_model.scan(index_name="GSI9", table=table))
+        order_model.scan(index_name="GSI9", table=table)
     with pytest.raises(ValueError, match="limit must be a positive integer"):
-        next(order_model.scan(limit=0, table=table))
+        order_model.scan(limit=0, table=table)
 
 
-def test_scan_yields_pages_and_collects_invalid_items(order_model, order_item, table):
+def test_scan_sends_one_request_and_returns_its_page(order_model, order_item, table):
+    table.scan.return_value = {"Items": [order_item()], "LastEvaluatedKey": {"PK": "a"}}
+
+    page = order_model.scan(table=table)
+
+    table.scan.assert_called_once()
+    assert len(page.items) == 1
+    assert page.token == {"PK": "a"}
+
+
+def test_scan_pages_checks_its_arguments_before_being_iterated(order_model, table):
+    with pytest.raises(ValueError, match="limit must be a positive integer"):
+        order_model.scan_pages(limit=0, table=table)
+    with pytest.raises(TypeError, match="colour"):
+        order_model.scan_pages({"colour": "red"}, table=table)
+    table.scan.assert_not_called()
+
+
+def test_scan_pages_yields_pages_and_collects_invalid_items(
+    order_model, order_item, table
+):
     invalid = order_item(total="lots")
     table.scan.side_effect = [
         {"Items": [order_item()], "LastEvaluatedKey": {"PK": "a"}},
         {"Items": [order_item(), invalid]},
     ]
 
-    pages = list(order_model.scan(table=table))
+    pages = list(order_model.scan_pages(table=table))
 
     # The second request resumes from the first page's token
     second_request = table.scan.call_args_list[1].kwargs
