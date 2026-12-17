@@ -8,6 +8,8 @@ All notable changes to this project are documented in this file.
 
 - `DynamoModel.query`, `DynamoModel.scan` and `DynamoCollection.query` send one DynamoDB request and return its `Page` (or `CollectionPage`), rather than yielding every page, so a resolver can return `Post.query(..., start_token=token)` directly. This is a breaking change: code iterating over them should use the new `*_pages` methods.
 
+- Items a model's `query` or `scan` returns that fail validation are logged at `WARNING` rather than `DEBUG`, naming the item's primary key, the table and each failing field and error type, without the item's stored values.
+
 ### Added
 
 - `DynamoModel.query_pages`, `DynamoModel.scan_pages` and `DynamoCollection.query_pages`, which iterate over a page per request until DynamoDB has no more.

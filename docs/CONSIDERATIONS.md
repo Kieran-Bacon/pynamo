@@ -112,7 +112,7 @@ The item filter checks every model's partition and sort key prefixes, even thoug
 
 ### Logs include primary keys and, at `DEBUG`, item contents
 
-`INFO` records name the primary key of the item read or written, e.g. `Getting Order {'PK': 'CUSTOMER#c1', ...} from orders`, and `update` lists the names (not values) of the changed attributes. `DEBUG` records include whole invalid items and their validation errors, and stream `DEBUG` records include the validation error for each model that rejected a change, which quote the values. If keys or items hold sensitive data, keep the `pynamo` loggers above the level that would expose them.
+`INFO` records name the primary key of the item read or written, e.g. `Getting Order {'PK': 'CUSTOMER#c1', ...} from orders`, and `update` lists the names (not values) of the changed attributes. An invalid item returned by a model's `query` or `scan` is logged at `WARNING` by its primary key, table and the location and type of each validation failure, never its stored values. `DynamoCollection` queries still log whole invalid items and their validation errors at `DEBUG`, and stream `DEBUG` records include the validation error for each model that rejected a change, which quote the values. If keys or items hold sensitive data, keep the `pynamo` loggers above the level that would expose them.
 
 ## GraphQL API (`pynamo.api`)
 
