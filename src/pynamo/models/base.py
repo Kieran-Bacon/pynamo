@@ -226,9 +226,19 @@ class DynamoModel(pydantic.BaseModel):
             len(errors),
             token is not None,
         )
+        # Warn of each invalid item by its key and failure, never its stored values
         for invalid in errors:
-            log.debug(
-                "Invalid %s item %s: %s", cls.__name__, invalid.item, invalid.error
+            failures = [
+                f"{'.'.join(map(str, detail['loc']))} ({detail['type']})"
+                for detail in invalid.error.errors(include_input=False)
+            ]
+            log.warning(
+                "Invalid %s item %s in %s, %s error(s): %s",
+                cls.__name__,
+                cls._meta.primary_index.stored_key(invalid.item),
+                table.name,
+                invalid.error.error_count(),
+                ", ".join(failures),
             )
         return Page(items=items, errors=errors, token=token)
 
@@ -463,7 +473,7 @@ class DynamoModel(pydantic.BaseModel):
     ) -> Self:
         """Get an item by its primary key, attached to `table` and check pointed. E.g.
 
-            Post.get({"user_id": "u1", "post_id": "p1"})
+            post = Post.get({"user_id": "u1", "post_id": "p1"})
             Settings.get()  # A primary key built from no attributes
 
         Args:

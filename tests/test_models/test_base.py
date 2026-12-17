@@ -160,7 +160,7 @@ def test_query_pages_checks_its_arguments_before_being_iterated(order_model, tab
 
 
 def test_query_collects_invalid_items_on_the_page(order_model, order_item, table):
-    invalid = order_item(total="lots")
+    invalid = order_item(total="lots") | ORDER_KEY
     table.query.return_value = {"Items": [order_item(), invalid]}
 
     page = order_model.query({"customer_id": "c1"}, table=table)
@@ -525,7 +525,7 @@ def test_scan_pages_checks_its_arguments_before_being_iterated(order_model, tabl
 def test_scan_pages_yields_pages_and_collects_invalid_items(
     order_model, order_item, table
 ):
-    invalid = order_item(total="lots")
+    invalid = order_item(total="lots") | ORDER_KEY
     table.scan.side_effect = [
         {"Items": [order_item()], "LastEvaluatedKey": {"PK": "a"}},
         {"Items": [order_item(), invalid]},
