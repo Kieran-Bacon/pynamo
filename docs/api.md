@@ -132,7 +132,9 @@ rejected; use aware datetimes, such as [`pynamo.types.Datetime`](types.md#dateti
 
 Arguments are converted to Python and validated with pydantic before the resolver is
 called. Enum names become members, input objects become models, and `AWSJSON` text is
-parsed. Invalid arguments raise `ArgumentError`.
+parsed. Invalid arguments raise `ArgumentError`, which names the argument and the field
+in it, and says what's wrong. It never quotes the value sent, as Lambda logs the error. A
+validator's own message is passed on, so avoid putting the value in it.
 
 An argument is optional if its parameter has a default or accepts `None`:
 

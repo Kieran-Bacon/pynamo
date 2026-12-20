@@ -11,6 +11,8 @@ accepts them and passed to that model's handler:
 
     def lambda_handler(event, context):
         return stream.lambda_handler(event, context)
+
+Changes are named in logs and errors by their item's primary key, never its values.
 """
 
 import base64
@@ -25,6 +27,7 @@ from typing import Any, NamedTuple, NoReturn
 from boto3.dynamodb.types import TypeDeserializer
 from pydantic import BaseModel, ValidationError
 
+from .._privacy import describe_failures
 from .events import (
     ALL_EVENTS,
     AttributeMap,
@@ -58,6 +61,7 @@ class ParsedChange(NamedTuple):
         old_image: The item before the change, absent for `INSERT`
         new_image: The item after the change, absent for `REMOVE`
         handler: The function registered for `model` and `event_name`
+        keys: The item's primary key, which names the change in logs
     """
 
     event_name: EventName
@@ -65,6 +69,7 @@ class ParsedChange(NamedTuple):
     old_image: BaseModel | None
     new_image: BaseModel | None
     handler: Handler[Any]
+    keys: dict[str, Any]
 
 
 def _decode_change(record: KinesisEventRecord) -> DynamoChangeEvent:
@@ -125,34 +130,40 @@ class DynamoStreamHandler:
         }
 
     def _match_model(
-        self, event: EventName, data: dict[str, Any]
+        self, event: EventName, data: dict[str, Any], keys: dict[str, Any]
     ) -> tuple[type[BaseModel], BaseModel]:
-        """Return the first model registered for `event` that validates `data`."""
+        """Return the first model registered for `event` that validates `data`.
+
+        Raises:
+            HandlerNotFoundError: If none do, naming the item by its primary `keys`
+        """
         for model in self._handlers[event]:
             try:
                 return model, model.model_validate(data)
             except ValidationError as error:
                 # Explains why a change went to a later model, or to none
-                log.debug("%s rejected the %s change: %s", model.__name__, event, error)
+                log.debug(
+                    "%s rejected the %s change: %s",
+                    model.__name__,
+                    event,
+                    describe_failures(error),
+                )
                 continue
 
         raise HandlerNotFoundError(
-            f"No registered model accepts the {event} change:\n[{data}]"
+            f"No registered model accepts the {event} change of item {keys}"
         )
 
     @staticmethod
     def _log_handler_failure(change: ParsedChange) -> None:
-        """Log the exception being handled along with the images of the failed change."""
-        message = (
-            f"Handler {_handler_name(change.handler)} raised processing a {change.event_name}"
-            f" change for {change.model.__name__}\n"
+        """Log the exception being handled, naming the failed change's item by its key."""
+        log.exception(
+            "Handler %s raised processing a %s change for %s %s",
+            _handler_name(change.handler),
+            change.event_name,
+            change.model.__name__,
+            change.keys,
         )
-        if change.old_image is not None:
-            message += f"Old image:\n{change.old_image.model_dump_json(indent=4)}\n"
-        if change.new_image is not None:
-            message += f"New image:\n{change.new_image.model_dump_json(indent=4)}\n"
-
-        log.exception(message)
 
     def add(self, other: DynamoStreamHandler) -> None:
         """Merge another handler's registrations into this one.
@@ -204,26 +215,34 @@ class DynamoStreamHandler:
             The validated change and the handler registered for it
 
         Raises:
-            HandlerNotFoundError: No registered model accepts the change, or the stream
-                carries no item images (a `KEYS_ONLY` view)
-            ValidationError: The second image does not validate as the chosen model
+            HandlerNotFoundError: No registered model accepts the change, its second
+                image doesn't validate as the chosen model, or the stream carries no
+                item images (a `KEYS_ONLY` view)
         """
         change = _decode_change(record)
         event = change["eventName"]
         if not self._handlers.get(event):
             raise HandlerNotFoundError(f"No handlers registered for {event} changes")
 
+        keys = _deserialize(change["dynamodb"].get("Keys")) or {}
         old_data = _deserialize(change["dynamodb"].get("OldImage"))
         new_data = _deserialize(change["dynamodb"].get("NewImage"))
 
         # Pick the model from the first image present, then validate the other as it
         old_image = new_image = None
         if old_data is not None:
-            model, old_image = self._match_model(event, old_data)
+            model, old_image = self._match_model(event, old_data, keys)
             if new_data is not None:
-                new_image = model.model_validate(new_data)
+                try:
+                    new_image = model.model_validate(new_data)
+                except ValidationError as error:
+                    # Drop pydantic's error, which quotes the values, from the traceback
+                    raise HandlerNotFoundError(
+                        f"{model.__name__} accepts the old image of the {event} change "
+                        f"of item {keys} but not the new: {describe_failures(error)}"
+                    ) from None
         elif new_data is not None:
-            model, new_image = self._match_model(event, new_data)
+            model, new_image = self._match_model(event, new_data, keys)
         else:
             raise HandlerNotFoundError(f"The {event} change carries no item images")
 
@@ -233,6 +252,7 @@ class DynamoStreamHandler:
             old_image=old_image,
             new_image=new_image,
             handler=self._handlers[event][model],
+            keys=keys,
         )
 
     def lambda_handler(

@@ -140,15 +140,17 @@ class DynamoCollection[T: DynamoModel]:
         """Get the model an item belongs to, by its primary key prefixes.
 
         Raises:
-            ValueError: If the item matches none of the models
+            ValueError: If the item matches none of the models, naming it by its key
         """
         for model, prefixes in self._prefixes.items():
             if all(
                 str(item.get(name, "")).startswith(prefix) for name, prefix in prefixes
             ):
                 return model
+        # Every model stores its key under the same attributes, so any one can read it
+        key = self.models[0]._meta.primary_index.stored_key(item)
         raise ValueError(
-            f"The item {item} doesn't belong to any model in the collection"
+            f"The item {key} doesn't belong to any model in the collection"
         )
 
     def _table(self) -> Table:
@@ -207,8 +209,8 @@ class DynamoCollection[T: DynamoModel]:
         # One request can only read one partition, so every model must match the same
         if len(partition_keys) != 1:
             raise ValueError(
-                "The models in the collection have different partition keys for "
-                f"{dict(values)}, so they can't be queried together"
+                "The models in the collection have different partition keys for the "
+                f"values of {', '.join(sorted(values))}, so they can't be queried together"
             )
 
         # Only partition key values are supported, as sort keys differ between models

@@ -145,6 +145,15 @@ def test_query_warns_of_invalid_items_without_their_values(table, caplog):
     assert "98765" not in message
 
 
+def test_query_names_an_item_of_no_model_by_its_key_only(table):
+    stray = {"PK": "USER#u1", "SK": "INVOICE#i1", "email": "ann@private.example"}
+    table.query.return_value = {"Items": [stray]}
+
+    with pytest.raises(ValueError, match="INVOICE#i1") as raised:
+        DynamoCollection(User, Post).query({"user_id": "u1"}, table=table)
+    assert "ann@private.example" not in str(raised.value)
+
+
 def test_pages_are_read_by_model(table):
     second_post = POST_ITEM | {"SK": "POST#p2", "post_id": "p2"}
     table.query.return_value = {"Items": [USER_ITEM, POST_ITEM, second_post]}

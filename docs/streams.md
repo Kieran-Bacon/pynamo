@@ -86,9 +86,9 @@ A registration from the added handler replaces any existing one for the same mod
 
 | What happens | Result |
 | --- | --- |
-| A handler raises | The exception and the change's images are logged, and processing moves on to the next record. The failed change isn't retried. |
+| A handler raises | The exception is logged with the item's primary key, and processing moves on to the next record. The failed change isn't retried. |
 | A handler raises, with `raise_on_error=True` | `UnhandledUserCodeException` is raised from the handler's exception. The invocation fails, and Lambda retries the whole batch. |
-| No registered model accepts a change | `HandlerNotFoundError` is raised. The invocation fails, and Lambda retries the whole batch. |
+| No registered model accepts a change, or the chosen model rejects its second image | `HandlerNotFoundError` is raised. The invocation fails, and Lambda retries the whole batch. |
 | The invocation is about to time out | One second before the deadline, processing stops. The unfinished record is reported as a batch item failure, so Lambda retries from it. |
 
 Pass `raise_on_error` to `lambda_handler` to stop on the first failing handler:
@@ -106,6 +106,15 @@ The timeout is raised as `LambdaTimeoutException` inside whatever handler is run
 
 ## Errors
 
-- `HandlerNotFoundError`: a change has no handler for its event, no registered model accepts it, or it carries no item images.
+- `HandlerNotFoundError`: a change has no handler for its event, no registered model accepts it, the model chosen by its old image rejects the new one, or it carries no item images. It names the item by its primary key.
 - `UnhandledUserCodeException`: a handler raised while `raise_on_error` was set. The handler's exception is its `__cause__`.
 - `LambdaTimeoutException`: raised in the running handler one second before the invocation times out. `lambda_handler` catches it and reports the unfinished record for retry, so it only reaches your code inside a handler.
+
+## What's logged
+
+A change is named in logs and errors by its event, model and the item's primary key, never by the values in its images. At `DEBUG`, each model that rejects a change is logged with the field and type of each validation failure. To see the values, look the item up by its key, or log what you need from inside the handler.
+
+Two things can still carry personal data:
+
+- **Primary keys.** Build key templates from opaque identifiers, such as a user ID, rather than an email address or a name.
+- **Your handlers' exceptions.** They're logged with their traceback, message included. Avoid putting item values in your own messages; pydantic quotes the failing value in its errors unless the model sets `hide_input_in_errors=True` in its `model_config`.

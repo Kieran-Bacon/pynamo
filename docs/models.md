@@ -314,7 +314,7 @@ A mistake in a model's definition is raised when the class is defined, and a mis
 - `TypeError`: the model has no `Meta` of its own, or `Meta` has an unknown setting; `query`, `scan` or `update` names an attribute the model doesn't have.
 - `ValueError`: an index definition is invalid; there's no table; a key mapping is missing an attribute or has one the key doesn't use; `limit` isn't positive; `update` has no changes or changes the primary key; `put` would change a checkpointed item's primary key.
 - `KeyError`: `get` or `update` finds no item with the key, or a column key attribute has no value. A `CollectionPage` raises it for a model that isn't in the collection.
-- `pydantic.ValidationError`: a value passed to `update` is invalid for its field, or the item `get` or `update` returns doesn't validate as the model.
+- `pydantic.ValidationError`: a value passed to `update` is invalid for its field, or the item `get` or `update` returns doesn't validate as the model. Its message doesn't quote the failing values, as errors are often logged; read them from its `errors()`.
 
 When DynamoDB rejects a request, every method, including `DynamoCollection`'s, raises `ValueError` with boto3's `ClientError`, holding DynamoDB's error code, as its `__cause__`. The `_pages` forms raise it while being iterated.
 
@@ -389,4 +389,8 @@ Every model declares its own `Meta`, so a subclass of a model never silently reu
 
 ### What's logged
 
-`INFO` records name the primary key of the item read or written, e.g. `Getting Order {'PK': 'CUSTOMER#c1', ...} from orders`, and `update` lists the names, not values, of the changed attributes. An invalid item returned by a model's `query` or `scan`, or a `DynamoCollection` query, is logged at `WARNING` by its model, primary key, table and the location and type of each validation failure, never its stored values. Read the page's `errors` for the whole item. [Stream handlers](streams.md) log the validation error for each model that rejected a change at `DEBUG`, which quotes the values. If keys or items hold sensitive data, keep the `pynamo` loggers above the level that would expose them.
+`INFO` records name the primary key of the item read or written, e.g. `Getting Order {'PK': 'CUSTOMER#c1', ...} from orders`, and `update` lists the names, not values, of the changed attributes. An invalid item returned by a model's `query` or `scan`, or a `DynamoCollection` query, is logged at `WARNING` by its model, primary key, table and the location and type of each validation failure, never its stored values. Read the page's `errors` for the whole item. [Stream handlers](streams.md#whats-logged) follow the same rule.
+
+Lambda also logs uncaught exceptions, so the errors pynamo raises don't quote item values either. A `DynamoModel` sets pydantic's `hide_input_in_errors`, which a model can turn off in its own `model_config`. A validator's message is included in the error, so avoid putting the value in it.
+
+Primary keys are logged so that an item can be traced, so build key templates from opaque identifiers, such as a user ID, rather than personal data such as an email address.

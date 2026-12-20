@@ -8,6 +8,18 @@ All notable changes to this project are documented in this file.
 
 - Items a `DynamoCollection` query returns that fail validation are logged at `WARNING`, as a model's `query` and `scan` do, naming the item's model, primary key, table and each failing field and error type, without the item's stored values. They were logged whole at `DEBUG`.
 
+- `DynamoStreamHandler` no longer puts item values in its logs or errors. A handler's failure is logged with the item's primary key rather than its old and new images, a model rejecting a change is logged at `DEBUG` by each failing field and error type, and `HandlerNotFoundError` names the item by its key rather than quoting it.
+
+- `DynamoStreamHandler.parse_record` raises `HandlerNotFoundError` when a change's new image doesn't validate as the model its old image did, rather than pydantic's `ValidationError`, which quotes the values. This is a breaking change for code catching `ValidationError` from it.
+
+- Errors no longer quote user data, as Lambda logs uncaught exceptions. Validation errors from a `DynamoModel`, including from `get` and `update`, leave out the failing value (it's still in the error's `errors()`), and `DynamoCollection` names an item that belongs to none of its models by its primary key rather than quoting it.
+
+- `ArgumentError` messages, which AppSync passes to the client, say which argument or field is invalid and why, without quoting the value sent. Clients that match on the old text will need updating.
+
+### Added
+
+- `ParsedChange.keys`, the primary key of the changed item.
+
 ## [0.1.0b9] - 2026-12-17
 
 ### Added

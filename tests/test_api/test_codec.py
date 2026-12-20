@@ -3,6 +3,7 @@
 import datetime
 import decimal
 import enum
+import traceback
 
 import pydantic
 import pytest
@@ -144,7 +145,9 @@ def test_enum_values_are_member_names():
     def paint(colours: list[Colour]) -> str:
         raise NotImplementedError
 
-    with pytest.raises(ArgumentError, match="'red' isn't a member of Colour"):
+    with pytest.raises(
+        ArgumentError, match="Argument 'colours': .* a member of Colour"
+    ):
         decode_arguments(
             Resolver(paint, "Mutation", "paint"), {"colours": ["red"]}, to_camel
         )
@@ -153,6 +156,48 @@ def test_enum_values_are_member_names():
 def test_validation_errors_name_the_argument():
     with pytest.raises(ArgumentError, match="Argument 'olderThan'"):
         decode_arguments(_FIND_USERS, {"userId": "u1", "olderThan": "old"}, to_camel)
+
+
+_VALID_PROFILE = {
+    "userId": "u1",
+    "colour": "RED",
+    "address": {"streetName": "High Street"},
+    "born": "2000-01-02T03:04:05Z",
+    "score": 1,
+}
+
+
+@pytest.mark.parametrize(
+    "profile, reason",
+    [
+        ("ann@private.example", "expected an object, got str"),
+        ({"colour": "ann@private.example"}, "member of Colour"),
+        ({"address": "ann@private.example"}, "expected an object, got str"),
+        ({"address": {"streetName": ["ann@private.example"]}}, "address.street_name: "),
+        ({"score": "ann@private.example"}, "score: Input should be a valid decimal"),
+        ({"extra": "ann@private.example"}, "invalid JSON"),
+    ],
+)
+def test_invalid_arguments_are_explained_without_quoting_them(profile, reason):
+    if isinstance(profile, dict):
+        profile = _VALID_PROFILE | profile
+
+    with pytest.raises(ArgumentError) as raised:
+        decode_arguments(_SAVE_PROFILE, {"profile": profile, "colours": []}, to_camel)
+
+    # The client is told what's wrong, and where
+    assert "Argument 'profile'" in str(raised.value)
+    assert reason in str(raised.value)
+
+    # Lambda logs the traceback of an uncaught error, so it can't hold the value
+    logged = "".join(traceback.format_exception(raised.value))
+    assert "ann@private.example" not in logged
+
+
+def test_invalid_list_arguments_are_not_quoted():
+    arguments = {"profile": _VALID_PROFILE, "colours": "ann@private.example"}
+    with pytest.raises(ArgumentError, match="expected a list, got str"):
+        decode_arguments(_SAVE_PROFILE, arguments, to_camel)
 
 
 # Encoding results
