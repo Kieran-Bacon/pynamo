@@ -186,9 +186,10 @@ class DynamoCollection[T: DynamoModel]:
         """Get the partition key condition every model in the collection shares.
 
         Raises:
-            ValueError: If a model doesn't have the index, a partition key value is
-                missing or a comparator, or the models' partition keys differ
+            ValueError: If a model doesn't have the index, a partition key value is a
+                comparator, or the models' partition keys differ
             TypeError: If a value isn't part of any model's partition key
+            MissingAttributeError: If a partition key value is missing
         """
         # Build each model's partition key, noting the values it's built from
         partition_keys: set[tuple[str, Any]] = set()
@@ -301,9 +302,10 @@ class DynamoCollection[T: DynamoModel]:
 
         Raises:
             ValueError: If there is no table, `limit` isn't positive, a model doesn't
-                have the index, a partition key value is missing or a comparator, or
-                the models' partition keys differ
+                have the index, a partition key value is a comparator, or the models'
+                partition keys differ
             TypeError: If a value isn't part of any model's partition key
+            MissingAttributeError: If a partition key value is missing
         """
         table = table or self._table()
         key_condition = self._partition_condition(values, index_name)
@@ -358,9 +360,10 @@ class DynamoCollection[T: DynamoModel]:
 
         Raises:
             ValueError: If there is no table, `limit` isn't positive, a model doesn't
-                have the index, a partition key value is missing or a comparator, the
-                models' partition keys differ, or DynamoDB rejects the request
+                have the index, a partition key value is a comparator, the models'
+                partition keys differ, or DynamoDB rejects the request
             TypeError: If a value isn't part of any model's partition key
+            MissingAttributeError: If a partition key value is missing
         """
         table, request = self._request(
             values, index_name, table, limit, scan_forward, consistent_read, start_token
@@ -395,9 +398,10 @@ class DynamoCollection[T: DynamoModel]:
 
         Raises:
             ValueError: If there is no table, `limit` isn't positive, a model doesn't
-                have the index, a partition key value is missing or a comparator, the
-                models' partition keys differ, or DynamoDB rejects the request
+                have the index, a partition key value is a comparator, the models'
+                partition keys differ, or DynamoDB rejects the request
             TypeError: If a value isn't part of any model's partition key
+            MissingAttributeError: If a partition key value is missing
         """
         table, request = self._request(
             values, index_name, table, limit, scan_forward, consistent_read, start_token

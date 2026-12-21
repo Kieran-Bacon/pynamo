@@ -24,7 +24,7 @@ from typing import Any, NamedTuple
 import pydantic
 import pydantic_core
 
-from .errors import ArgumentError
+from .exceptions import ArgumentError
 from .resolvers import Argument, Resolver
 from .schema import NameConverter, graphql_names, model_fields, unwrap_annotation
 

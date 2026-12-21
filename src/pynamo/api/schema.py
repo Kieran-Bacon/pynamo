@@ -74,7 +74,7 @@ from ..models import Page
 from ..types import UUID, UUID1, UUID3, UUID4, UUID5, UUID6, UUID7, UUID8, Id
 from .auth import AuthDirective, FieldAuth
 from .docstrings import parse_docstring
-from .errors import SchemaError
+from .exceptions import SchemaError
 from .resolvers import Operation, Resolver
 
 type NameConverter = Callable[[str], str]

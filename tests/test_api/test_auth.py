@@ -93,6 +93,33 @@ def test_cognito_users_are_forbidden_from_iam_only_fields():
     assert not isinstance(raised.value, UserPoolNotAllowedError)
 
 
+def test_users_in_an_excluded_group_are_forbidden_naming_it():
+    auth = FieldAuth((Cognito(groups=["Staff"], exclude_groups=["Client", "Owner"]),))
+
+    # Being in an allowed group doesn't outweigh an excluded one
+    with pytest.raises(ForbiddenError, match="members of Client$") as raised:
+        auth.check(_user("shared", "Staff", "Client"), "Query.getSite")
+    assert not isinstance(raised.value, UserPoolNotAllowedError)
+
+    # A user in no excluded group is still allowed
+    auth.check(_user("shared", "Staff"), "Query.getSite")
+
+
+def test_exclude_groups_apply_without_allowed_groups():
+    mode = Cognito(exclude_groups=["Client"])
+
+    assert mode.allows(_user("shared"))
+    assert not mode.allows(_user("shared", "Client"))
+
+
+def test_users_outside_the_allowed_groups_are_told_which_are_allowed():
+    auth = FieldAuth((Cognito(groups=["Staff"], exclude_groups=["Client"]),))
+
+    # The user isn't admitted at all, so the excluded group isn't what refuses them
+    with pytest.raises(ForbiddenError, match="only for members of Staff"):
+        auth.check(_user("shared", "Client"), "Query.getSite")
+
+
 def test_pool_names():
     assert _AUTH.pool_names == {"staff", "client"}
 
@@ -107,6 +134,8 @@ def test_pool_names():
         ({"groups": "Owner"}, "collection of names"),
         ({"pools": []}, "at least one pool"),
         ({"groups": []}, "at least one group"),
+        ({"exclude_groups": "Client"}, "collection of names"),
+        ({"exclude_groups": []}, "at least one exclude_group"),
     ],
 )
 def test_invalid_cognito_modes_are_rejected(arguments, message):
@@ -159,6 +188,20 @@ def test_field_groups_are_the_union_when_every_cognito_mode_has_groups():
 )
 def test_field_directives_for_a_user_pool_alone(modes, expected):
     assert FieldAuth(modes).field_directives(multi_auth=False) == expected
+
+
+@pytest.mark.parametrize(
+    ("multi_auth", "expected"),
+    [
+        (True, [AuthDirective("aws_cognito_user_pools", ("Staff",))]),
+        (False, [AuthDirective("aws_auth", ("Staff",))]),
+    ],
+)
+def test_field_directives_leave_out_excluded_groups(multi_auth, expected):
+    auth = FieldAuth((Cognito(groups=["Staff"], exclude_groups=["Client"]),))
+
+    # AppSync can't refuse a group, so only the Lambda function checks exclusions
+    assert auth.field_directives(multi_auth=multi_auth) == expected
 
 
 def test_iam_needs_multi_auth():

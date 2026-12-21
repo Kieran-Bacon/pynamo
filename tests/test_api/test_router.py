@@ -542,6 +542,21 @@ def test_a_user_pool_alone_prints_aws_auth_for_groups():
     assert "  ping: String!\n" in sdl
 
 
+def test_excluded_groups_are_refused_in_the_lambda_but_not_printed():
+    router = Router(user_pools=_POOLS, multi_auth=True)
+    _ping(router, auth=[Cognito(groups=["A"], exclude_groups=["B"])])
+
+    # The Lambda function refuses the excluded group, naming it
+    assert _call(router, "ping", _client("A")) == "pong"
+    with pytest.raises(ForbiddenError, match="members of B"):
+        _call(router, "ping", _client("A", "B"))
+
+    # AppSync can't refuse a group, so the directive lists only the allowed ones
+    assert 'ping: String! @aws_cognito_user_pools(cognito_groups: ["A"])\n' in (
+        router.sdl()
+    )
+
+
 # Errors AppSync reports
 
 

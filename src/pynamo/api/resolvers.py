@@ -19,8 +19,8 @@ from typing import Any, Literal, NamedTuple
 from .auth import FieldAuth
 from .callers import Caller, CognitoUser, IamCaller, Middleware, Request
 from .docstrings import Docstring, parse_docstring
-from .errors import SchemaError
 from .events import AppSyncEvent
+from .exceptions import SchemaError
 
 type Operation = Literal["Query", "Mutation"]
 """The root type a resolver is a field of."""
