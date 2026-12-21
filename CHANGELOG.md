@@ -2,6 +2,22 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- `Router.type(Model, exclude=[...])`, also usable as a class decorator, hides fields or properties of a pydantic model, such as an S3 key, from the router's schema, results and accepted arguments. It covers the model's subclasses, and `include_router` copies it. `SchemaError` is raised for a name the model doesn't publish, a model registered twice, or a required field hidden from a model used as an input type.
+
+### Changed
+
+- `dict[K, Model]`, for a pydantic model, is published in results as a list of `<Model>Entry` types with a `key` and a `value`, rather than as `AWSJSON`. Clients must select the fields they want, and receive a list. This is a breaking change for APIs returning such a mapping. Other dicts are still `AWSJSON`.
+
+- A `dict` holding models raises `SchemaError` when used in an argument or input type, or when a result nests the models any deeper, e.g. `dict[str, list[Model]]`. Both were published as `AWSJSON`, which would bypass hidden fields. This is a breaking change.
+
+- `DynamoModel.put` on a checkpointed model updates only the added, changed and removed entries of a `dict[K, Model]` field, so processes adding different entries to the same item no longer overwrite each other. It sent the whole mapping. Other fields are still sent whole.
+
+- `Router.name_converter` is read-only. Pass it when creating the router.
+
 ## [0.1.0b11] - 2026-12-21
 
 ### Added

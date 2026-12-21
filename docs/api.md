@@ -74,7 +74,8 @@ published under its converted Python name.
 | `Decimal` | `Float` |
 | `pynamo.types.Id`, `pynamo.types.UUID`, `pynamo.types.UUID1` to `UUID8` and their `...Default` variants | `ID` |
 | `datetime`, `date`, `time` | `AWSDateTime`, `AWSDate`, `AWSTime` |
-| `dict`, `dict[K, V]` | `AWSJSON` |
+| `dict[K, Model]`, for a pydantic model | `[<Model>Entry!]`, a list of keys and values; results only (see [Mappings](#mappings)) |
+| any other `dict`, `dict[K, V]` | `AWSJSON` |
 | `list[T]`, `set[T]`, `frozenset[T]` | `[T]` |
 | an `Enum` | an enum of its member names |
 | a pydantic model | an object type, or an input type named `<Model>Input` when used as an argument |
@@ -117,7 +118,8 @@ class User(DynamoModel):
         return [post for page in pages for post in page.items]
 ```
 
-Input types only have the model's fields.
+Input types only have the model's fields. To leave a field or property out of the API,
+see [Hiding fields](#hiding-fields).
 
 Only the properties a request selects are run, and each runs once per object, so a property that
 queries DynamoDB in a list of `n` items makes `n` queries.
@@ -127,6 +129,63 @@ Values are converted for JSON: `Decimal` fields are returned as floats, and insi
 otherwise, as DynamoDB returns every number as a `Decimal`. Dates and times are returned
 with `isoformat()`. AppSync requires an offset on `AWSDateTime`, so naive `datetime`s are
 rejected; use aware datetimes, such as [`pynamo.types.Datetime`](types.md#datetime).
+
+### Mappings
+
+GraphQL has no type for a mapping with arbitrary keys, so a `dict` whose values are a pydantic model is published as a list of entries. Each has a `key`, of whichever type the dict's keys map to, and a `value`:
+
+```python
+class Competence(DynamoModel):
+    ...
+    evidence: dict[UUID, Evidence] = {}
+```
+
+```graphql
+type Competence {
+  evidence: [EvidenceEntry!]!
+}
+
+"""An entry of a mapping holding Evidence values."""
+type EvidenceEntry {
+  """The entry's key"""
+  key: ID!
+  """The entry's value"""
+  value: Evidence!
+}
+```
+
+Entries are in the dict's own order, and `dict[K, Model | None]` has a nullable `value`. This applies to fields, properties and what resolvers return. The names `key` and `value` don't go through the name converter.
+
+The entry type is named after the model, and shared by every mapping of that model with the same key type. Mappings of one model with different key types would need two types of the same name, so raise `SchemaError`, as does a model of your own named `EvidenceEntry`.
+
+Two uses raise `SchemaError`, because `AWSJSON` doesn't follow a model's published fields and would show or accept [hidden ones](#hiding-fields):
+
+- A model nested any deeper in a dict's values, such as `dict[str, list[Evidence]]`.
+- A dict holding models in an argument or an input type. Take a list of models instead.
+
+Only the annotation is checked, so a model returned inside a plain `dict` or `dict[str, Any]` is still written out whole, hidden fields included.
+
+## Hiding fields
+
+`router.type` leaves fields out of the API, such as those only meant to be stored. Give it a model from elsewhere, or decorate one defined beside the router:
+
+```python
+router.type(Evidence, exclude=["file_key"])
+
+
+@router.type(exclude=["internal_note"])
+class Device(BaseModel):
+    name: str
+    internal_note: str = ""
+```
+
+Both return the class unchanged. `exclude` takes the Python names of fields or public annotated properties. They're left out of the model's object type and input type, are never read or returned even if a request names them, and raise `ArgumentError` if an argument includes them, as an unknown field does.
+
+The setting covers every resolver of the router, as each GraphQL type is published once, but not other routers. It also covers the model's subclasses, which can hide more fields with a setting of their own. A setting on a subclass doesn't affect its base, so a resolver annotated with the base still publishes the base's fields.
+
+A model used as an input type can't hide a required field, as clients could never create it. Building the schema raises `SchemaError` naming the field; give it a default, or take a separate model as the argument.
+
+`SchemaError` is also raised, when the type is registered, if the class isn't a pydantic model, a name isn't a field or property the model publishes, `exclude` is a string rather than a collection of names, or the model is already registered on the router.
 
 ## Arguments
 
@@ -510,7 +569,7 @@ reason by its class name, as with the authorisation errors.
 ## Combining routers
 
 Routers can be split across modules and combined with `include_router`, which copies
-the other router's resolvers. Names must not clash, and both routers must use the same
+the other router's resolvers and [type settings](#hiding-fields). Names must not clash, and both routers must use the same
 name converter. Fields without their own `auth` take the included router's
 `default_auth`, or this router's if it has none, and likewise for `middleware`.
 
@@ -528,6 +587,8 @@ lists of nested routers are never merged. Fields of routers without a default ke
 so they take the default of whichever router finally handles the events. `enforce_auth`
 and `multi_auth` always come from the router that handles the event or prints the
 schema.
+
+Type settings apply to every resolver of the combined router, not only the included ones, and both routers having settings for the same model raises `SchemaError`. If several routers return a model, register it on one of them or on the router that includes them.
 
 ## Deploying
 
@@ -577,8 +638,9 @@ does. A router that can't be imported or published exits with status 2.
 
 ## Errors
 
-- `SchemaError`: a resolver can't be published, e.g. an unsupported type or a missing
-  return annotation. Raised when registering or building the schema.
+- `SchemaError`: a resolver or type can't be published, e.g. an unsupported type, a
+  missing return annotation or an unknown name in `exclude`. Raised when registering or
+  building the schema.
 - `ResolverNotFoundError`: an event names a field with no resolver.
 - `ArgumentError`: an event's arguments are missing or invalid.
 - `ForbiddenError`: the caller isn't allowed by any of the field's authorisation modes.

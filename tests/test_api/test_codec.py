@@ -9,10 +9,15 @@ import pydantic
 import pytest
 from pydantic.alias_generators import to_camel
 
-from pynamo.api import ArgumentError
+from pynamo.api import ArgumentError, SchemaError
 from pynamo.api.codec import decode_arguments, encode_result
 from pynamo.api.resolvers import Resolver
+from pynamo.api.schema import PublishedTypes
 from pynamo.models import Page
+from pynamo.types import UUID
+
+_TYPES = PublishedTypes(to_camel)
+"""Every field published, with camelCase names."""
 
 
 class Colour(enum.Enum):
@@ -88,7 +93,7 @@ def user() -> User:
 
 
 def test_omitted_arguments_take_defaults_or_none():
-    kwargs = decode_arguments(_FIND_USERS, {"userId": "u1"}, to_camel)
+    kwargs = decode_arguments(_FIND_USERS, {"userId": "u1"}, _TYPES)
 
     # Defaults are left to Python; nullable arguments without one become None
     assert kwargs == {"user_id": "u1", "older_than": None}
@@ -98,7 +103,7 @@ def test_null_takes_the_default_only_if_none_isnt_accepted():
     kwargs = decode_arguments(
         _FIND_USERS,
         {"userId": "u1", "olderThan": 30, "limit": None, "name": None},
-        to_camel,
+        _TYPES,
     )
 
     assert kwargs == {"user_id": "u1", "older_than": 30, "name": None}
@@ -106,12 +111,12 @@ def test_null_takes_the_default_only_if_none_isnt_accepted():
 
 def test_required_arguments_must_be_given():
     with pytest.raises(ArgumentError, match="'userId' is required"):
-        decode_arguments(_FIND_USERS, {}, to_camel)
+        decode_arguments(_FIND_USERS, {}, _TYPES)
 
 
 def test_unknown_arguments_are_rejected():
     with pytest.raises(ArgumentError, match="Unknown argument.*user_id"):
-        decode_arguments(_FIND_USERS, {"user_id": "u1"}, to_camel)
+        decode_arguments(_FIND_USERS, {"user_id": "u1"}, _TYPES)
 
 
 def test_input_objects_are_renamed_decoded_and_validated():
@@ -128,7 +133,7 @@ def test_input_objects_are_renamed_decoded_and_validated():
             },
             "colours": ["GREEN", "RED"],
         },
-        to_camel,
+        _TYPES,
     )
 
     profile = kwargs["profile"]
@@ -149,13 +154,13 @@ def test_enum_values_are_member_names():
         ArgumentError, match="Argument 'colours': .* a member of Colour"
     ):
         decode_arguments(
-            Resolver(paint, "Mutation", "paint"), {"colours": ["red"]}, to_camel
+            Resolver(paint, "Mutation", "paint"), {"colours": ["red"]}, _TYPES
         )
 
 
 def test_validation_errors_name_the_argument():
     with pytest.raises(ArgumentError, match="Argument 'olderThan'"):
-        decode_arguments(_FIND_USERS, {"userId": "u1", "olderThan": "old"}, to_camel)
+        decode_arguments(_FIND_USERS, {"userId": "u1", "olderThan": "old"}, _TYPES)
 
 
 _VALID_PROFILE = {
@@ -183,7 +188,7 @@ def test_invalid_arguments_are_explained_without_quoting_them(profile, reason):
         profile = _VALID_PROFILE | profile
 
     with pytest.raises(ArgumentError) as raised:
-        decode_arguments(_SAVE_PROFILE, {"profile": profile, "colours": []}, to_camel)
+        decode_arguments(_SAVE_PROFILE, {"profile": profile, "colours": []}, _TYPES)
 
     # The client is told what's wrong, and where
     assert "Argument 'profile'" in str(raised.value)
@@ -197,14 +202,14 @@ def test_invalid_arguments_are_explained_without_quoting_them(profile, reason):
 def test_invalid_list_arguments_are_not_quoted():
     arguments = {"profile": _VALID_PROFILE, "colours": "ann@private.example"}
     with pytest.raises(ArgumentError, match="expected a list, got str"):
-        decode_arguments(_SAVE_PROFILE, arguments, to_camel)
+        decode_arguments(_SAVE_PROFILE, arguments, _TYPES)
 
 
 # Encoding results
 
 
 def test_only_selected_fields_are_read(user):
-    result = encode_result(user, User, ["userId", "__typename"], to_camel)
+    result = encode_result(user, User, ["userId", "__typename"], _TYPES)
 
     assert result == {"userId": "u1"}
     assert user.post_count == 0
@@ -212,7 +217,7 @@ def test_only_selected_fields_are_read(user):
 
 def test_properties_and_nested_selections(user):
     result = encode_result(
-        [user], list[User], ["userId", "posts", "posts/content"], to_camel
+        [user], list[User], ["userId", "posts", "posts/content"], _TYPES
     )
 
     assert result == [
@@ -222,7 +227,7 @@ def test_properties_and_nested_selections(user):
 
 
 def test_scalars_are_json(user):
-    result = encode_result(user, User, ["colour", "score", "data", "created"], to_camel)
+    result = encode_result(user, User, ["colour", "score", "data", "created"], _TYPES)
 
     assert result == {
         "colour": "GREEN",
@@ -235,17 +240,77 @@ def test_scalars_are_json(user):
 def test_pages_publish_items_and_token(user):
     page = Page[User](items=[user], token={"PK": "USER#u1"})
 
-    result = encode_result(
-        page, Page[User], ["items", "items/userId", "token"], to_camel
-    )
+    result = encode_result(page, Page[User], ["items", "items/userId", "token"], _TYPES)
 
     assert result == {"items": [{"userId": "u1"}], "token": {"PK": "USER#u1"}}
 
 
 def test_none_is_kept():
-    assert encode_result(None, User | None, ["userId"], to_camel) is None
+    assert encode_result(None, User | None, ["userId"], _TYPES) is None
 
 
 def test_wrong_model_type_is_rejected():
     with pytest.raises(TypeError, match="Expected User, got Post"):
-        encode_result(Post(content="x"), User, ["userId"], to_camel)
+        encode_result(Post(content="x"), User, ["userId"], _TYPES)
+
+
+# Mappings of models
+
+
+class Album(pydantic.BaseModel):
+    posts: dict[UUID, Post] = {}
+    by_colour: dict[Colour, Post | None] = {}
+    counts: dict[str, int] = {}
+
+
+def test_mappings_of_models_are_encoded_as_entries():
+    album = Album(
+        posts={
+            "5f0c7a52-6d0f-4c55-9d5c-6f1f0a3f4b02": Post(content="first"),
+            "0b9a2f64-1e0d-4b7e-8f55-2f7f3f1c9a01": Post(content="second"),
+        },
+        by_colour={Colour.RED: None, Colour.GREEN: Post(content="green")},
+    )
+
+    selection = ["posts", "posts/key", "posts/value", "posts/value/content"]
+    selection += ["byColour", "byColour/key", "byColour/value/content"]
+    # The mapping's own order is kept, and enum keys are member names
+    assert encode_result(album, Album, selection, _TYPES) == {
+        "posts": [
+            {"key": key, "value": {"content": post.content}}
+            for key, post in album.posts.items()
+        ],
+        "byColour": [
+            {"key": "RED", "value": None},
+            {"key": "GREEN", "value": {"content": "green"}},
+        ],
+    }
+
+
+def test_only_the_selected_parts_of_entries_are_read(user):
+    users = {"u1": user}
+
+    keys = encode_result(users, dict[str, User], ["key", "__typename"], _TYPES)
+    names = encode_result(
+        users, dict[str, User], ["value", "value/userId", "value/__typename"], _TYPES
+    )
+
+    assert keys == [{"key": "u1"}]
+    assert names == [{"value": {"userId": "u1"}}]
+    assert user.post_count == 0
+
+
+def test_plain_dicts_stay_json():
+    album = Album(counts={"a": 1})
+    assert encode_result(album, Album, ["counts"], _TYPES) == {"counts": {"a": 1}}
+
+
+@pytest.mark.parametrize("annotation", [dict[str, Post], dict[str, list[Post]]])
+def test_mappings_of_models_are_not_accepted(annotation):
+    def save(posts: annotation) -> str:
+        raise NotImplementedError
+
+    with pytest.raises(SchemaError, match="can't be used as an input"):
+        decode_arguments(
+            Resolver(save, "Mutation", "save"), {"posts": {"a": {}}}, _TYPES
+        )
