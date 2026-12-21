@@ -21,13 +21,13 @@ from dataclasses import dataclass, field
 from typing import Any, Self, cast
 
 from .cognito import CognitoUser, UserPools
-from .errors import (
+from .events import AppSyncEvent, IamIdentity
+from .exceptions import (
     CallerRecordError,
     NotCognitoUserError,
     NotIamCallerError,
     UnsupportedCallerError,
 )
-from .events import AppSyncEvent, IamIdentity
 
 
 @dataclass(frozen=True)

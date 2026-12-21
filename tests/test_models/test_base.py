@@ -8,7 +8,14 @@ import botocore.exceptions
 import pydantic
 import pytest
 
-from pynamo.models import DynamoModel, KeyPair, LocalIndex, single_table_indexes
+from pynamo.models import (
+    DynamoModel,
+    ItemNotFoundError,
+    KeyPair,
+    LocalIndex,
+    MissingAttributeError,
+    single_table_indexes,
+)
 from pynamo.models.conditions import GreaterThanOrEqual
 
 ORDER_KEY = {"PK": "CUSTOMER#c1", "SK": "ORDER#2024-01-01#o1"}
@@ -400,7 +407,7 @@ def test_get_needs_no_key_when_the_key_uses_no_attributes(table):
 
 
 def test_get_without_a_key_still_requires_the_key_attributes(order_model, table):
-    with pytest.raises(ValueError, match="Not all required attributes"):
+    with pytest.raises(MissingAttributeError, match="missing attribute"):
         order_model.get(table=table)
     table.get_item.assert_not_called()
 
@@ -418,7 +425,7 @@ def test_get_rejects_an_invalid_item_without_quoting_it(order_model, order_item,
 
 def test_get_reports_a_missing_item(order_model, table):
     table.get_item.return_value = {}
-    with pytest.raises(KeyError, match="Could not find entry"):
+    with pytest.raises(ItemNotFoundError, match="Could not find entry"):
         order_model.get(ORDER_KEY_VALUES, table=table)
 
 
@@ -485,7 +492,7 @@ def test_remove_needs_no_key_when_the_key_uses_no_attributes(table):
 
 
 def test_remove_requires_the_key_attributes(order_model, table):
-    with pytest.raises(ValueError, match="Not all required attributes"):
+    with pytest.raises(MissingAttributeError, match="missing attribute"):
         order_model.remove({"customer_id": "c1", "date": "2024-01-01"}, table=table)
     table.delete_item.assert_not_called()
 

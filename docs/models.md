@@ -312,8 +312,12 @@ DynamoDB error is raised while iterating, not when the method is called.
 A mistake in a model's definition is raised when the class is defined, and a mistake in a call's arguments is raised before anything is sent to DynamoDB:
 
 - `TypeError`: the model has no `Meta` of its own, or `Meta` has an unknown setting; `query`, `scan` or `update` names an attribute the model doesn't have.
-- `ValueError`: an index definition is invalid; there's no table; a key mapping is missing an attribute or has one the key doesn't use; `limit` isn't positive; `update` has no changes or changes the primary key; `put` would change a checkpointed item's primary key.
-- `KeyError`: `get` or `update` finds no item with the key, or a column key attribute has no value. A `CollectionPage` raises it for a model that isn't in the collection.
+- `ValueError`: an index definition is invalid; there's no table; a key mapping has an attribute the key doesn't use; `limit` isn't positive; `update` has no changes or changes the primary key; `put` would change a checkpointed item's primary key.
+- `MissingAttributeError`: a key mapping, e.g. for `get`, `update`, `remove` or `query`, is missing an attribute the key is built from. It's a `KeyError`.
+- `ItemNotFoundError`: `get` or `update` finds no item with the key. It's a `KeyError`.
+- `KeyError`: a `CollectionPage` raises it for a model that isn't in the collection.
+
+Both exceptions are importable from `pynamo.models`.
 - `pydantic.ValidationError`: a value passed to `update` is invalid for its field, or the item `get` or `update` returns doesn't validate as the model. Its message doesn't quote the failing values, as errors are often logged; read them from its `errors()`.
 
 When DynamoDB rejects a request, every method, including `DynamoCollection`'s, raises `ValueError` with boto3's `ClientError`, holding DynamoDB's error code, as its `__cause__`. The `_pages` forms raise it while being iterated.

@@ -6,7 +6,13 @@ from unittest.mock import Mock
 import botocore.exceptions
 import pytest
 
-from pynamo.models import DynamoModel, KeyPair, PrimaryIndex, single_table_indexes
+from pynamo.models import (
+    DynamoModel,
+    KeyPair,
+    MissingAttributeError,
+    PrimaryIndex,
+    single_table_indexes,
+)
 from pynamo.models.collection import DynamoCollection
 from pynamo.models.conditions import GreaterThanOrEqual
 
@@ -214,7 +220,7 @@ def test_query_pages_checks_its_arguments_before_being_iterated(table):
 def test_query_matches_partition_keys_built_from_different_attributes(table):
     models = DynamoCollection(User, Account)
 
-    with pytest.raises(ValueError, match="missing attribute owner_id"):
+    with pytest.raises(MissingAttributeError, match="missing attribute owner_id"):
         models.query({"user_id": "u1"}, table=table)
     with pytest.raises(ValueError, match="different partition keys"):
         models.query({"user_id": "u1", "owner_id": "u2"}, table=table)

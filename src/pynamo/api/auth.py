@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 from .callers import Caller, CognitoUser, IamCaller
-from .errors import ForbiddenError, SchemaError, UserPoolNotAllowedError
+from .exceptions import ForbiddenError, SchemaError, UserPoolNotAllowedError
 
 
 def _names(kind: str, names: Collection[str] | None) -> frozenset[str] | None:

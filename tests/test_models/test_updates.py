@@ -6,7 +6,12 @@ import botocore.exceptions
 import pydantic
 import pytest
 
-from pynamo.models import DynamoModel, single_table_indexes
+from pynamo.models import (
+    DynamoModel,
+    ItemNotFoundError,
+    MissingAttributeError,
+    single_table_indexes,
+)
 from pynamo.models.updates import Increment
 
 
@@ -159,7 +164,7 @@ def test_index_keys_built_from_updated_attributes_are_rewritten(update):
 
 
 def test_index_keys_need_every_attribute_they_are_built_from(table):
-    with pytest.raises(ValueError, match="Not all required attributes"):
+    with pytest.raises(MissingAttributeError, match="missing attribute"):
         Account.update(ACCOUNT_KEY, {"region": "us"}, table=table)
     table.update_item.assert_not_called()
 
@@ -211,7 +216,7 @@ def test_a_value_rewrites_every_key_of_a_sparse_index(table):
     }
 
     # So every attribute of the index is needed, not just those of the changed key
-    with pytest.raises(ValueError, match="Not all required attributes"):
+    with pytest.raises(MissingAttributeError, match="missing attribute"):
         Document.update(DOCUMENT_KEY, {"client_id": "c2"}, table=table)
 
 
@@ -248,7 +253,7 @@ def test_an_update_needs_no_key_when_the_key_uses_no_attributes(table):
 
 
 def test_an_update_without_a_key_still_requires_the_key_attributes(table):
-    with pytest.raises(ValueError, match="Not all required attributes"):
+    with pytest.raises(MissingAttributeError, match="missing attribute"):
         Account.update(changes={"likes": 1}, table=table)
     table.update_item.assert_not_called()
 
@@ -258,5 +263,5 @@ def test_a_missing_item_is_a_key_error(table):
         {"Error": {"Code": "ConditionalCheckFailedException", "Message": "no"}},
         "UpdateItem",
     )
-    with pytest.raises(KeyError, match="Could not find entry"):
+    with pytest.raises(ItemNotFoundError, match="Could not find entry"):
         Account.update(ACCOUNT_KEY, {"likes": 1}, table=table)

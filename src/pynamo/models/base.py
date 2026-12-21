@@ -23,6 +23,7 @@ from mypy_boto3_dynamodb.service_resource import Table
 
 from .._privacy import describe_failures
 from .conditions import BeginsWith, Comparator, Equal
+from .exceptions import ItemNotFoundError
 from .meta import DynamoMeta
 from .updates import _Fields, _UpdateExpression
 from .values import to_dynamo
@@ -309,8 +310,9 @@ class DynamoModel(pydantic.BaseModel):
 
         Raises:
             ValueError: If there is no table, `limit` isn't positive, the index doesn't
-                exist, or a partition key value is missing or a comparator
+                exist, or a partition key value is a comparator
             TypeError: If `values` names an attribute the model doesn't have
+            MissingAttributeError: If a partition key value is missing
         """
         table = table or cls.default_table()
         partition, sort = cls._meta.get_keys(index_name)
@@ -494,8 +496,9 @@ class DynamoModel(pydantic.BaseModel):
 
         Raises:
             ValueError: If there is no table, DynamoDB rejects the request, or `key`
-                is missing a template key attribute or has one the key doesn't use
-            KeyError: If no item has the key, or a column key attribute has no value
+                has an attribute the key doesn't use
+            MissingAttributeError: If `key` is missing an attribute the key needs
+            ItemNotFoundError: If no item has the key
         """
         table = table or cls.default_table()
 
@@ -516,7 +519,7 @@ class DynamoModel(pydantic.BaseModel):
             new_obj.attach(table)
             new_obj.checkpoint()
             return new_obj
-        raise KeyError(
+        raise ItemNotFoundError(
             f"Could not find entry for key {item_key} in dynamo table {table}"
         )
 
@@ -657,10 +660,11 @@ class DynamoModel(pydantic.BaseModel):
         Raises:
             TypeError: If a changed field doesn't exist on the model
             ValueError: If there is no table, no changes, a change to a primary key
-                attribute, an invalid value, a changed index key can't be regenerated,
-                `key` is missing a template key attribute or has one the key doesn't
+                attribute, an invalid value, `key` has an attribute the key doesn't
                 use, or DynamoDB rejects the request
-            KeyError: If no item has the key, or a column key attribute has no value
+            MissingAttributeError: If `key` is missing an attribute the key needs, or
+                a changed index key needs a value that wasn't given
+            ItemNotFoundError: If no item has the key
         """
         table = table or cls.default_table()
         primary = cls._meta.primary_index
@@ -720,7 +724,7 @@ class DynamoModel(pydantic.BaseModel):
             )
         except botocore.exceptions.ClientError as exc:
             if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
-                raise KeyError(
+                raise ItemNotFoundError(
                     f"Could not find entry for key {item_key} in dynamo table {table}"
                 ) from exc
             raise ValueError(
@@ -748,8 +752,8 @@ class DynamoModel(pydantic.BaseModel):
 
         Raises:
             ValueError: If there is no table, DynamoDB rejects the request, or `key`
-                is missing a template key attribute or has one the key doesn't use
-            KeyError: If a column key attribute has no value
+                has an attribute the key doesn't use
+            MissingAttributeError: If `key` is missing an attribute the key needs
         """
         table = table or cls.default_table()
 
@@ -804,9 +808,10 @@ class DynamoModel(pydantic.BaseModel):
 
         Raises:
             ValueError: If there is no table, `limit` isn't positive, the index doesn't
-                exist, a partition key value is missing or a comparator, or DynamoDB
-                rejects the request
+                exist, a partition key value is a comparator, or DynamoDB rejects the
+                request
             TypeError: If `values` names an attribute the model doesn't have
+            MissingAttributeError: If a partition key value is missing
         """
         table, request = cls._query_request(
             values, index_name, table, limit, scan_forward, consistent_read, start_token
@@ -848,9 +853,10 @@ class DynamoModel(pydantic.BaseModel):
 
         Raises:
             ValueError: If there is no table, `limit` isn't positive, the index doesn't
-                exist, a partition key value is missing or a comparator, or DynamoDB
-                rejects the request
+                exist, a partition key value is a comparator, or DynamoDB rejects the
+                request
             TypeError: If `values` names an attribute the model doesn't have
+            MissingAttributeError: If a partition key value is missing
         """
         table, request = cls._query_request(
             values, index_name, table, limit, scan_forward, consistent_read, start_token

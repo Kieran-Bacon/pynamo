@@ -31,8 +31,8 @@ from .auth import AuthMode, FieldAuth
 from .callers import Middleware, Request
 from .codec import decode_arguments, encode_result
 from .cognito import UserPools
-from .errors import ResolverNotFoundError, SchemaError
 from .events import AppSyncEvent
+from .exceptions import ResolverNotFoundError, SchemaError
 from .resolvers import Operation, Resolver
 from .schema import NameConverter, build_schema, print_sdl
 

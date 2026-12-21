@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from pynamo.models import DynamoModel, single_table_indexes
+from pynamo.models import DynamoModel, MissingAttributeError, single_table_indexes
 from pynamo.models.conditions import (
     BeginsWith,
     Between,
@@ -157,7 +157,7 @@ def test_filter_only_comparator_on_the_sort_key(query):
 
 
 def test_partition_key_values_are_required(order_model, table: Mock):
-    with pytest.raises(ValueError, match="missing attribute order_id"):
+    with pytest.raises(MissingAttributeError, match="missing attribute order_id"):
         order_model.query({"customer_id": "c1"}, "GSI1", table=table)
     with pytest.raises(ValueError, match="must be plain values"):
         order_model.query({"customer_id": BeginsWith("c")}, table=table)

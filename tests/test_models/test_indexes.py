@@ -10,6 +10,7 @@ from pynamo.models import (
     GlobalSecondaryIndex,
     KeyPair,
     LocalIndex,
+    MissingAttributeError,
     PrimaryIndex,
     single_table_indexes,
 )
@@ -36,7 +37,7 @@ def test_extract_fields_takes_the_leading_key_values_in_order():
         {"date": "d", "order_id": "o1"},
         {},
     )
-    with pytest.raises(ValueError, match="missing attribute order_id"):
+    with pytest.raises(MissingAttributeError, match="missing attribute order_id"):
         key.extract_fields({"date": "d"})
 
 
@@ -45,8 +46,17 @@ def test_index_format_never_builds_a_partial_partition_key():
 
     # Only the sort key may be partial, so a missing partition value always raises
     assert index.format({"user_id": "u1"}, partial=True)["PK"] == "USER#u1"
-    with pytest.raises(ValueError, match="Not all required attributes"):
+    with pytest.raises(MissingAttributeError, match="missing attribute user_id"):
         index.format({"id": "p1"}, partial=True)
+
+
+def test_a_missing_column_key_value_is_a_missing_attribute():
+    key = KeyPair("id", None)
+
+    # The exception is still a KeyError, so existing handlers keep catching it
+    with pytest.raises(MissingAttributeError, match="missing attribute id") as error:
+        key.format({})
+    assert isinstance(error.value, KeyError)
 
 
 def test_index_format_rejects_attributes_the_key_is_not_built_from():

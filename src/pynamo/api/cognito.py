@@ -26,8 +26,8 @@ from mypy_boto3_cognito_idp.type_defs import (
     DeviceTypeTypeDef,
 )
 
-from .errors import DeviceNotFoundError, NotCognitoUserError
 from .events import AppSyncEvent, CognitoIdentity
+from .exceptions import DeviceNotFoundError, NotCognitoUserError
 
 log = logging.getLogger(__name__)
 

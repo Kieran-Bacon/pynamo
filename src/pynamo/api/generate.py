@@ -25,7 +25,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from .errors import GraphQLApiError
+from .exceptions import GraphQLApiError
 from .router import Router
 
 SCHEMA_FILE = "schema.graphql"

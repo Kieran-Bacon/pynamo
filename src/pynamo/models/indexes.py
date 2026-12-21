@@ -12,6 +12,7 @@ from typing import Any, ClassVar
 
 import pydantic
 
+from .exceptions import MissingAttributeError
 from .values import to_dynamo
 
 
@@ -155,7 +156,8 @@ class KeyPair:
             required: Raise if an attribute has no value, rather than stopping there
 
         Raises:
-            ValueError: If `required` and an attribute the key needs has no value
+            MissingAttributeError: If `required` and an attribute the key needs has no
+                value
         """
         key_fields, extra = {}, dict(values)
 
@@ -163,7 +165,7 @@ class KeyPair:
             if attribute in extra:
                 key_fields[attribute] = extra.pop(attribute)
             elif required:
-                raise ValueError(f"missing attribute {attribute}")
+                raise MissingAttributeError(f"missing attribute {attribute}")
             else:
                 break
 
@@ -177,7 +179,7 @@ class KeyPair:
         as it's stored (see `.values`), so a float or datetime matches the stored item.
 
         Raises:
-            KeyError: If a value the key needs isn't in `values`
+            MissingAttributeError: If a value the key needs isn't in `values`
         """
 
         if self.template:
@@ -190,12 +192,14 @@ class KeyPair:
                     parts.append((field[0], None, None, None))
                     break
                 else:
-                    raise ValueError("Not all required attributes were provided")
+                    raise MissingAttributeError(f"missing attribute {field[1]}")
             # The key formatter writes datetimes without a format spec in ISO 8601
             return _formatter.vformat(_unparse_format_string(parts), (), values)
 
         # A column key is the field's stored value, so convert it as the dump is
-        return to_dynamo(values[self.name])
+        if self.name in values:
+            return to_dynamo(values[self.name])
+        raise MissingAttributeError(f"missing attribute {self.name}")
 
 
 class _IndexKeys:
@@ -231,7 +235,7 @@ class _IndexKeys:
         """Get each generated key's value, or none if the item is left out of the index.
 
         Raises:
-            ValueError: If a value a template key needs isn't in `values`
+            MissingAttributeError: If a value a template key needs isn't in `values`
         """
         if self.is_skipped(values):
             return {}
@@ -266,9 +270,8 @@ class Index(_IndexKeys):
         """Get the index's partition and sort key values from attribute values.
 
         Raises:
-            ValueError: If `values` holds an attribute neither key is built from, or a
-                value a template key needs isn't in `values`
-            KeyError: If a column key's value isn't in `values`
+            ValueError: If `values` holds an attribute neither key is built from
+            MissingAttributeError: If a value either key needs isn't in `values`
         """
         # A value neither key uses is a mistake, which would otherwise be ignored
         unknown = sorted(values.keys() - self.attributes)

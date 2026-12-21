@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- `ItemNotFoundError` and `MissingAttributeError`, exported from `pynamo.models`. Both are `KeyError`s. `get` and `update` raise `ItemNotFoundError` when no item has the key. `MissingAttributeError` is raised when a key mapping is missing an attribute the key is built from.
+
+### Changed
+
+- A key mapping missing an attribute, e.g. in `get`, `update`, `remove`, `query` or a `DynamoCollection` query, raises `MissingAttributeError` rather than `ValueError`. Its message names the missing attribute. This is a breaking change for code catching `ValueError` for it.
+
+- `pynamo.api.errors` is renamed `pynamo.api.exceptions`. Imports from `pynamo.api` are unchanged. This is a breaking change for code importing from `pynamo.api.errors`.
+
 ## [0.1.0b10] - 2026-12-21
 
 ### Changed
