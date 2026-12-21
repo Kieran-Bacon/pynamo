@@ -10,6 +10,9 @@ annotations map to GraphQL types as follows:
 - `datetime`, `date` and `time` map to `AWSDateTime`, `AWSDate` and `AWSTime`, and
   `dict` to `AWSJSON`.
 - `list`, `set` and `frozenset` map to lists.
+- `dict[K, Model]`, for a pydantic model, maps to a list of `<Model>Entry` types, each
+  with a `key` and a `value`, as GraphQL has no mapping type. It's only supported in
+  results, and models can't be nested any deeper in a `dict`'s values.
 - Enums map to enums of their member names.
 - Pydantic models map to object types of their fields and their public, annotated
   properties. Used as an argument, a model maps to an input type of its fields, named
@@ -17,6 +20,9 @@ annotations map to GraphQL types as follows:
   e.g. `Page[User]` is `UserPage`, and `Page` exposes only its `items` and `token`.
 - `X | None` makes a type nullable. Every other type is non-null, though an argument
   with a default is optional.
+
+`PublishedTypes` decides which fields each model exposes, leaving out those hidden with
+`Router.type`. The schema and the codec share a router's, so they always agree.
 
 Field and argument names go through the router's name converter; type and enum value
 names are kept as they are. Descriptions come from Google-style docstrings: a type's or
@@ -29,12 +35,13 @@ nested models and lists, is printed with the directives of every mode that reach
 so AppSync lets those callers read its fields.
 """
 
+import annotationlib
 import dataclasses
 import datetime
 import decimal
 import enum
 import typing
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from types import UnionType
 from typing import Annotated, Any, NamedTuple, TypeAliasType
 
@@ -116,6 +123,10 @@ _IDENTIFIERS = frozenset((Id, UUID, UUID1, UUID3, UUID4, UUID5, UUID6, UUID7, UU
 # The only `Page` fields published; `errors` holds raw items and validation errors
 _PAGE_FIELDS = ("items", "token")
 
+# The fields of a mapping's entry type, named the same whatever the name converter
+ENTRY_KEY = "key"
+ENTRY_VALUE = "value"
+
 
 class ModelField(NamedTuple):
     """A field a model exposes in the schema.
@@ -123,8 +134,24 @@ class ModelField(NamedTuple):
     Attributes:
         annotation: The field's type annotation
         description: The field's description, or None
+        required: Whether the field must be given to create the model
     """
 
+    annotation: Any
+    description: str | None
+    required: bool = False
+
+
+class PublishedField(NamedTuple):
+    """A model field as a router publishes it.
+
+    Attributes:
+        python_name: The field's or property's name on the model
+        annotation: The field's type annotation
+        description: The field's description, or None
+    """
+
+    python_name: str
     annotation: Any
     description: str | None
 
@@ -188,6 +215,68 @@ def unwrap_annotation(annotation: Any) -> Unwrapped:
             return Unwrapped(annotation, nullable, identifier)
 
 
+class MappingEntry(NamedTuple):
+    """The annotations of a `dict[K, Model]`, which is published as a list of entries."""
+
+    key: Any
+    value: Any
+
+
+def _mentions_model(annotation: Any) -> bool:
+    """Check whether an annotation is a pydantic model or has one anywhere within it."""
+    pending = [annotation]
+    aliases: set[Any] = set()
+    while pending:
+        current = pending.pop()
+        origin = typing.get_origin(current)
+
+        if isinstance(current, type) and issubclass(current, pydantic.BaseModel):
+            return True
+        if origin is None and hasattr(current, "__value__"):
+            # An alias, here or from typing_extensions, may refer to itself, so look once
+            if current not in aliases:
+                aliases.add(current)
+                pending.append(current.__value__)
+        elif origin is Annotated:
+            pending.append(typing.get_args(current)[0])
+        else:
+            # The origin may be a generic alias, whose value has types of its own
+            pending.extend((*typing.get_args(current), *filter(None, (origin,))))
+    return False
+
+
+def mapping_entry(annotation: Any, *, input: bool) -> MappingEntry | None:
+    """Get the entry a `dict[K, V]` is published as, or None if it's `AWSJSON`.
+
+    `AWSJSON` is written without looking at its models' fields, so would show the ones
+    a router hides. A model is therefore only allowed as the value itself.
+
+    Args:
+        annotation: A parametrised `dict`, already unwrapped
+        input: Whether the mapping is used as an input
+
+    Raises:
+        SchemaError: If the values hold a model any deeper, or `input` is set and they
+            hold a model at all
+    """
+    key, value = typing.get_args(annotation)
+    if not _mentions_model(value):
+        return None
+    if input:
+        raise SchemaError(
+            f"a dict holding models can't be used as an input: {annotation}; take a "
+            "list of models instead"
+        )
+
+    # Lists, dicts and other generics around a model aren't classes
+    model = unwrap_annotation(value).annotation
+    if isinstance(model, type) and issubclass(model, pydantic.BaseModel):
+        return MappingEntry(key, value)
+    raise SchemaError(
+        f"a dict's values can be models, but can't nest them any deeper: {annotation}"
+    )
+
+
 def _type_name(cls: type) -> str:
     """Get a class's GraphQL type name; generic models are named after their arguments.
 
@@ -207,13 +296,12 @@ def _type_name(cls: type) -> str:
     return "".join(names) + metadata["origin"].__name__
 
 
-def _property_fields(model: type[pydantic.BaseModel]) -> dict[str, ModelField]:
-    """Get a model's public properties that have a return annotation.
+def _annotated_properties(model: type[pydantic.BaseModel]) -> dict[str, property]:
+    """Get a model's public properties that have a return annotation, by name.
 
-    Raises:
-        SchemaError: If a property's return annotation can't be resolved
+    The annotations aren't resolved, so may reference classes that aren't defined yet.
     """
-    fields = {}
+    properties = {}
     # Visit base classes first so a subclass's property replaces an inherited one
     for cls in reversed(model.__mro__):
         if not issubclass(cls, pydantic.BaseModel) or cls is pydantic.BaseModel:
@@ -223,23 +311,38 @@ def _property_fields(model: type[pydantic.BaseModel]) -> dict[str, ModelField]:
                 continue
             if value.fget is None:
                 continue
-            try:
-                hints = typing.get_type_hints(value.fget, include_extras=True)
-            except NameError as error:
-                raise SchemaError(
-                    f"{model.__name__}.{name} has an annotation that can't be resolved: "
-                    f"{error}"
-                ) from error
             # Unannotated properties are treated as internal and left out
-            if "return" in hints:
-                fields[name] = ModelField(hints["return"], _description(value.__doc__))
+            annotations = annotationlib.get_annotations(
+                value.fget, format=annotationlib.Format.FORWARDREF
+            )
+            if "return" in annotations:
+                properties[name] = value
+    return properties
+
+
+def _property_fields(model: type[pydantic.BaseModel]) -> dict[str, ModelField]:
+    """Get a model's public properties that have a return annotation, as fields.
+
+    Raises:
+        SchemaError: If a property's return annotation can't be resolved
+    """
+    fields = {}
+    for name, value in _annotated_properties(model).items():
+        try:
+            hints = typing.get_type_hints(value.fget, include_extras=True)
+        except NameError as error:
+            raise SchemaError(
+                f"{model.__name__}.{name} has an annotation that can't be resolved: "
+                f"{error}"
+            ) from error
+        fields[name] = ModelField(hints["return"], _description(value.__doc__))
     return fields
 
 
 def model_fields(
     model: type[pydantic.BaseModel], *, input: bool
 ) -> dict[str, ModelField]:
-    """Get the fields a model exposes in the schema, by Python name.
+    """Get the fields a model can expose in the schema, by Python name.
 
     Args:
         model: The model to describe
@@ -260,7 +363,11 @@ def model_fields(
     # A field's own description wins over its docstring entry
     attributes = _documented_attributes(model)
     fields = {
-        name: ModelField(info.annotation, info.description or attributes.get(name))
+        name: ModelField(
+            info.annotation,
+            info.description or attributes.get(name),
+            info.is_required(),
+        )
         for name, info in model.model_fields.items()
     }
     if not input:
@@ -297,32 +404,141 @@ def graphql_names(
     return converted
 
 
+class PublishedTypes:
+    """How a router publishes pydantic models: each one's fields and their names.
+
+    Each router has its own, which builds its schema and converts its arguments and
+    results, so a field hidden from one is hidden from all of them.
+
+    Attributes:
+        converter: Converts Python field, argument and resolver names to GraphQL names
+        excluded: The Python names hidden from each model registered with `exclude`
+        _fields: The fields of each model used so far, by whether it's an input
+    """
+
+    def __init__(self, converter: NameConverter) -> None:
+        """Publish every field of every model, named with `converter`."""
+        self.converter = converter
+        self.excluded: dict[type[pydantic.BaseModel], frozenset[str]] = {}
+        self._fields: dict[
+            tuple[type[pydantic.BaseModel], bool], dict[str, PublishedField]
+        ] = {}
+
+    def _hidden(self, model: type[pydantic.BaseModel]) -> set[str]:
+        """Get the Python names hidden from a model, by its settings and its bases'."""
+        hidden: set[str] = set()
+        for cls in model.__mro__:
+            hidden |= self.excluded.get(cls, frozenset())
+        return hidden
+
+    def exclude(self, model: type[pydantic.BaseModel], names: Collection[str]) -> None:
+        """Hide fields or properties of a model and its subclasses.
+
+        Args:
+            model: The model to hide them from
+            names: The Python names of its fields or public annotated properties
+
+        Raises:
+            SchemaError: If `model` isn't a pydantic model or is already registered, or
+                `names` is a string or names something the model doesn't publish
+        """
+        if not isinstance(model, type) or not issubclass(model, pydantic.BaseModel):
+            raise SchemaError(f"only pydantic models can be registered, not {model!r}")
+        # A string is a collection of its letters, so would fail confusingly
+        if isinstance(names, str):
+            raise SchemaError(
+                f"exclude must be a collection of names, such as [{names!r}], not a "
+                "string"
+            )
+        if model in self.excluded:
+            raise SchemaError(f"{model.__name__} is already registered as a type")
+
+        # Only names are read, as the model may reference classes not defined yet
+        published = (
+            _PAGE_FIELDS
+            if issubclass(model, Page)
+            else (*model.model_fields, *_annotated_properties(model))
+        )
+        unknown = [name for name in names if name not in published]
+        if unknown:
+            raise SchemaError(
+                f"{model.__name__} publishes no field or property named "
+                f"{', '.join(map(repr, unknown))}"
+            )
+
+        # Subclasses' fields change too, so drop them all
+        self.excluded[model] = frozenset(names)
+        self._fields.clear()
+
+    def fields(
+        self, model: type[pydantic.BaseModel], *, input: bool
+    ) -> dict[str, PublishedField]:
+        """Get the fields published for a model, by GraphQL name.
+
+        Args:
+            model: The model to describe
+            input: Whether the model is used as an input, which leaves out properties
+
+        Raises:
+            SchemaError: If the model has annotations that can't be resolved, two fields
+                convert to the same name, or `input` is set and a hidden field is
+                required
+        """
+        if (model, input) in self._fields:
+            return self._fields[model, input]
+
+        exposed = model_fields(model, input=input)
+        for name in sorted(self._hidden(model) & exposed.keys()):
+            field = exposed.pop(name)
+            # Clients could never create the model without the field
+            if input and field.required:
+                raise SchemaError(
+                    f"{model.__name__}.{name} is required but excluded, so "
+                    f"{model.__name__} can't be used as an input type"
+                )
+
+        names = graphql_names(exposed, self.converter, model.__name__)
+        published = {
+            names[name]: PublishedField(name, field.annotation, field.description)
+            for name, field in exposed.items()
+        }
+        self._fields[model, input] = published
+        return published
+
+
 class _TypeMapper:
     """Maps annotations to GraphQL types, creating each named type only once.
 
     Attributes:
-        _converter: Converts Python field and argument names to GraphQL names
+        _published: The fields the router publishes for each model
         _types: Each named type created, by its class and whether it's an input
-        _owners: The class and input flag each GraphQL type name was created for
+        _entries: Each mapping's entry type created, by the mapping it's for, written
+            with GraphQL types, e.g. `dict[ID!, User!]`
+        _owners: What each GraphQL type name was created for: a class and input flag,
+            or a mapping as in `_entries`
     """
 
-    def __init__(self, converter: NameConverter) -> None:
-        """Create a mapper that names fields with `converter`."""
-        self._converter = converter
+    def __init__(self, published: PublishedTypes) -> None:
+        """Create a mapper publishing models as `published` describes."""
+        self._published = published
         self._types: dict[tuple[type, bool], _NamedType] = {}
-        self._owners: dict[str, tuple[type, bool]] = {}
+        self._entries: dict[str, GraphQLObjectType] = {}
+        self._owners: dict[str, tuple[type, bool] | str] = {}
 
-    def _claim(self, name: str, owner: tuple[type, bool]) -> str:
-        """Reserve a GraphQL type name for a class.
+    def _claim(self, name: str, owner: tuple[type, bool] | str) -> str:
+        """Reserve a GraphQL type name for a class or a mapping.
 
         Raises:
-            SchemaError: If another class already maps to the name
+            SchemaError: If another class or mapping already maps to the name
         """
         claimed = self._owners.setdefault(name, owner)
         if claimed != owner:
+            first, second = (
+                item if isinstance(item, str) else item[0].__qualname__
+                for item in (owner, claimed)
+            )
             raise SchemaError(
-                f"{owner[0].__qualname__} and {claimed[0].__qualname__} both map to the "
-                f"GraphQL type {name!r}"
+                f"{first} and {second} both map to the GraphQL type {name!r}"
             )
         return name
 
@@ -355,20 +571,20 @@ class _TypeMapper:
         self._types[(model, input)] = model_type
 
         # Map each field, saying which field is at fault if one can't be
-        exposed = model_fields(model, input=input)
-        names = graphql_names(exposed, self._converter, model.__name__)
-        for python_name, field in exposed.items():
+        for graphql_name, field in self._published.fields(model, input=input).items():
             try:
                 field_type = self.graphql_type(field.annotation, input=input)
             except SchemaError as error:
-                raise SchemaError(f"{model.__name__}.{python_name}: {error}") from error
+                raise SchemaError(
+                    f"{model.__name__}.{field.python_name}: {error}"
+                ) from error
             if input:
-                fields[names[python_name]] = GraphQLInputField(
+                fields[graphql_name] = GraphQLInputField(
                     graphql.assert_input_type(field_type),
                     description=field.description,
                 )
             else:
-                fields[names[python_name]] = GraphQLField(
+                fields[graphql_name] = GraphQLField(
                     graphql.assert_output_type(field_type),
                     description=field.description,
                 )
@@ -398,6 +614,31 @@ class _TypeMapper:
 
         raise SchemaError(f"unsupported type: {cls.__qualname__}")
 
+    def _entry_type(self, entry: MappingEntry) -> GraphQLObjectType:
+        """Get the type of a mapping's entries, shared by mappings of the same types.
+
+        Raises:
+            SchemaError: If the key's type isn't supported, or the name is taken, such
+                as by a mapping of the same model with another type of key
+        """
+        key = graphql.assert_output_type(self.graphql_type(entry.key, input=False))
+        value = graphql.assert_output_type(self.graphql_type(entry.value, input=False))
+        mapping = f"dict[{key}, {value}]"
+        if mapping in self._entries:
+            return self._entries[mapping]
+
+        model_name = graphql.get_named_type(value).name
+        entry_type = GraphQLObjectType(
+            self._claim(f"{model_name}Entry", mapping),
+            {
+                ENTRY_KEY: GraphQLField(key, description="The entry's key"),
+                ENTRY_VALUE: GraphQLField(value, description="The entry's value"),
+            },
+            description=f"An entry of a mapping holding {model_name} values.",
+        )
+        self._entries[mapping] = entry_type
+        return entry_type
+
     def graphql_type(
         self, annotation: Any, *, input: bool, optional: bool = False
     ) -> GraphQLType:
@@ -414,14 +655,18 @@ class _TypeMapper:
         annotation, nullable, identifier = unwrap_annotation(annotation)
         origin = typing.get_origin(annotation)
 
-        # Collections become lists, typed dicts JSON, and other generics are unsupported
+        # Collections become lists, as do dicts of models; other generics are unsupported
         if origin in (list, set, frozenset):
             (item,) = typing.get_args(annotation)
             mapped: GraphQLNullableType = GraphQLList(
                 self.graphql_type(item, input=input)
             )
         elif origin is dict:
-            mapped = _AWS_JSON
+            entry = mapping_entry(annotation, input=input)
+            if entry is not None:
+                mapped = GraphQLList(GraphQLNonNull(self._entry_type(entry)))
+            else:
+                mapped = _AWS_JSON
         elif origin is not None:
             raise SchemaError(f"unsupported type: {annotation}")
         elif identifier:
@@ -438,7 +683,7 @@ class _TypeMapper:
 def _root_field(
     mapper: _TypeMapper,
     resolver: Resolver,
-    converter: NameConverter,
+    published: PublishedTypes,
     default_auth: FieldAuth | None,
 ) -> GraphQLField:
     """Create the `Query` or `Mutation` field for a resolver.
@@ -446,14 +691,14 @@ def _root_field(
     Args:
         mapper: Maps the resolver's annotations to GraphQL types
         resolver: The resolver the field is for
-        converter: Converts Python argument names to GraphQL names
+        published: Holds the converter of Python argument names to GraphQL names
         default_auth: The authorisation modes of resolvers without their own
 
     Raises:
         SchemaError: If an argument or the return type isn't supported
     """
     arguments = resolver.arguments
-    names = graphql_names(arguments, converter, f"Resolver {resolver.name!r}")
+    names = graphql_names(arguments, published.converter, f"Resolver {resolver.name!r}")
 
     graphql_arguments = {}
     for python_name, argument in arguments.items():
@@ -488,21 +733,21 @@ def _root_field(
 
 def build_schema(
     resolvers: Iterable[Resolver],
-    converter: NameConverter,
+    published: PublishedTypes,
     default_auth: FieldAuth | None = None,
 ) -> GraphQLSchema:
     """Build the schema whose `Query` and `Mutation` fields are the given resolvers.
 
     Args:
         resolvers: The resolvers, each with its GraphQL name
-        converter: Converts Python field and argument names to GraphQL names
+        published: The router's name converter and the fields it publishes
         default_auth: The authorisation modes of resolvers without their own
 
     Raises:
         SchemaError: If there are no queries, two resolvers share a name, a type isn't
             supported, or the result isn't a valid GraphQL schema
     """
-    mapper = _TypeMapper(converter)
+    mapper = _TypeMapper(published)
 
     # Collect each resolver's field under its root type
     roots: Mapping[Operation, dict[str, GraphQLField]] = {"Query": {}, "Mutation": {}}
@@ -512,7 +757,7 @@ def build_schema(
             raise SchemaError(
                 f"More than one resolver is named {resolver.name!r} on {resolver.operation}"
             )
-        fields[resolver.name] = _root_field(mapper, resolver, converter, default_auth)
+        fields[resolver.name] = _root_field(mapper, resolver, published, default_auth)
 
     # GraphQL, and so AppSync, requires a Query type with at least one field
     if not roots["Query"]:

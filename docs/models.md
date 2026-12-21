@@ -139,7 +139,8 @@ The checkpoint records the item as stored in the attached table, and it decides 
   attributes that changed, including any index keys built from them, and removes any
   that are gone. If nothing changed, nothing is sent. The update requires the item to
   still exist, so a deleted item isn't recreated with only the changed attributes;
-  `put` raises `ValueError` instead.
+  `put` raises `ValueError` instead. A changed attribute is sent whole, except for
+  [mappings of models](#mappings-of-models).
 - **Otherwise:** `put` sends a `put_item` of the whole item, replacing any existing item
   with the same primary key.
 
@@ -155,6 +156,26 @@ order = Order.get({"customer_id": "c1", "date": "2024-01-01", "order_id": "o1"})
 order.status = "shipped"
 order.put()  # Updates status and the LSI1SK key built from it
 ```
+
+#### Mappings of models
+
+For a field annotated `dict[K, Model]`, optionally `| None`, `put` updates a checkpointed item entry by entry. It sets each entry that was added or changed and removes each that was deleted, leaving the rest of the stored map as it is. Two processes that each read an item and add a different entry therefore both keep theirs:
+
+```python
+class Competence(DynamoModel):
+    ...
+    evidence: dict[str, Evidence] = {}
+
+
+competence = Competence.get({"competence_id": "c1"})
+competence.evidence["e2"] = Evidence(filename="certificate.pdf")
+competence.put()  # Sets evidence.e2 alone
+```
+
+- An entry that changed is sent whole, so the last writer of the same entry wins.
+- The map is sent whole when the item read had none, such as one stored before the field was added, or when the field changes to or from `None`. Two processes each adding the first entry to such an item can still overwrite each other. Items written with an empty map don't have this problem.
+- If another process removes the whole map after the item was read, DynamoDB rejects the change to its entries and `put` raises `ValueError`.
+- Every other type of field, including `dict[str, int]` and `list[Model]`, is sent whole.
 
 ### `delete`
 
@@ -379,7 +400,7 @@ A comparator on a sort key attribute becomes a range of key text. `Between("2024
 ### What `update` can't do
 
 - **Model validators aren't run.** Each value is checked against its field's type and field validators only, as `@model_validator`s need the whole model. Field validators that read other fields through `ValidationInfo.data` see none. The item DynamoDB returns is validated in full, but only after it's written.
-- **Lists, sets, dicts and unions of models are replaced whole.** A mapping is a partial update only for a field whose type is a single pydantic model, optionally `| None`. To change part of a list, `get` the item, change it, and `put` it; `put` sends only the attributes that changed.
+- **Lists, sets, dicts and unions of models are replaced whole.** A mapping is a partial update only for a field whose type is a single pydantic model, optionally `| None`. To change part of a list, `get` the item, change it, and `put` it; `put` sends only the attributes that changed, and only the changed entries of a [mapping of models](#mappings-of-models).
 - **Partial updates need the parent map to exist.** `{"identity": {"username": "new"}}` sets `identity.username`. If the stored `identity` is missing or `null`, DynamoDB rejects the path and `update` raises `ValueError`. Set the whole attribute with a model instance first.
 - **Index keys need every attribute of their index.** Changing an attribute a secondary index is built from rewrites every key of that index, and as indexes are sparse the item may be missing the others. Each attribute of the index therefore needs a plain value passed to `update`, or a primary key value, otherwise `update` raises `ValueError` before sending anything. So does a nested mapping or an `Increment` for an index attribute. A `None` value is the exception: it removes the index's keys without needing the others.
 - **Keys built from properties aren't rewritten.** `update` can't tell which fields a property reads, so changing them leaves the stored key with its old value, without an error. Use `put` for these changes.
