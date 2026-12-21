@@ -8,6 +8,8 @@ All notable changes to this project are documented in this file.
 
 - `CognitoUser.devices()` returns a dict of `CognitoDevice`s keyed by device key, so a device can be looked up directly. It returned a list. This is a breaking change for code that indexes or iterates the result as a list.
 
+- `CognitoDevice` holds the `user_pool_id` and `username` of the user it belongs to, rather than a `user`, so it can be used without a `CognitoUser`. Its logs name the device by its key alone. This is a breaking change for code that reads `device.user` or calls `from_response` with a user.
+
 - Items a `DynamoCollection` query returns that fail validation are logged at `WARNING`, as a model's `query` and `scan` do, naming the item's model, primary key, table and each failing field and error type, without the item's stored values. They were logged whole at `DEBUG`.
 
 - `DynamoStreamHandler` no longer puts item values in its logs or errors. A handler's failure is logged with the item's primary key rather than its old and new images, a model rejecting a change is logged at `DEBUG` by each failing field and error type, and `HandlerNotFoundError` names the item by its key rather than quoting it.
@@ -21,6 +23,8 @@ All notable changes to this project are documented in this file.
 ### Added
 
 - `CognitoUser.device(key)` gets one device by its key without listing the user's other devices. It raises the new `DeviceNotFoundError` if Cognito finds no device with that key for the user, or no pool with the user's pool ID, with Cognito's error as its cause. It uses Cognito's `AdminGetDevice`, so the Lambda function needs the `cognito-idp:AdminGetDevice` permission on the pool.
+
+- The classmethods `CognitoDevice.get_all(user_pool_id, username)` and `CognitoDevice.get(user_pool_id, username, key)` get a user's devices without a `CognitoUser`, such as outside a resolver. The user's `devices()` and `device(key)` call them.
 
 - `ParsedChange.keys`, the primary key of the changed item.
 

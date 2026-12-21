@@ -76,6 +76,12 @@ def _client(region: str) -> CognitoIdentityProviderClient:
     return _clients[region]
 
 
+def _pool_region(user_pool_id: str) -> str:
+    """Get the AWS region of a user pool, which starts its pool ID, e.g. `eu-west-2_AbC`."""
+    region = user_pool_id.split("_", 1)[0]
+    return region
+
+
 @dataclass
 class CognitoDevice:
     """A device a Cognito user has signed in on, tracked by their user pool.
@@ -83,7 +89,8 @@ class CognitoDevice:
     Device tracking must be turned on for the user pool, otherwise users have none.
 
     Attributes:
-        user: The user the device belongs to
+        user_pool_id: The ID of the user pool tracking the device
+        username: The username of the user the device belongs to
         key: The device's key, unique within the user pool
         attributes: The device's attributes, such as `device_name`, by name
         created: When the pool started tracking the device
@@ -91,7 +98,8 @@ class CognitoDevice:
         last_authenticated: When the user last signed in on the device
     """
 
-    user: CognitoUser
+    user_pool_id: str
+    username: str
     key: str
     attributes: dict[str, str]
     created: datetime | None
@@ -99,21 +107,88 @@ class CognitoDevice:
     last_authenticated: datetime | None
 
     @classmethod
-    def from_response(cls, user: CognitoUser, device: DeviceTypeTypeDef) -> Self:
-        """Build a device from one returned by Cognito's `AdminListDevices` or `AdminGetDevice`."""
+    def from_response(
+        cls, user_pool_id: str, username: str, device: DeviceTypeTypeDef
+    ) -> Self:
+        """Build a device from one returned by Cognito's `AdminListDevices` or `AdminGetDevice`.
+
+        Args:
+            user_pool_id: The ID of the user pool tracking the device
+            username: The username of the user the device belongs to
+            device: The device as Cognito returned it
+        """
         # Attributes arrive as name and value pairs, and a value may be left out
         attributes = {
             attribute["Name"]: attribute.get("Value", "")
             for attribute in device.get("DeviceAttributes", [])
         }
         return cls(
-            user=user,
+            user_pool_id=user_pool_id,
+            username=username,
             key=device.get("DeviceKey", ""),
             attributes=attributes,
             created=device.get("DeviceCreateDate"),
             last_modified=device.get("DeviceLastModifiedDate"),
             last_authenticated=device.get("DeviceLastAuthenticatedDate"),
         )
+
+    @classmethod
+    def get(cls, user_pool_id: str, username: str, key: str) -> Self:
+        """Get one device a user pool tracks for a user, without listing the rest.
+
+        Args:
+            user_pool_id: The ID of the user pool tracking the device
+            username: The username of the user the device belongs to
+            key: The device's key
+
+        Raises:
+            DeviceNotFoundError: If Cognito finds no device with that key for the user,
+                or no user pool with that ID
+        """
+        client = _client(_pool_region(user_pool_id))
+        try:
+            response = client.admin_get_device(
+                UserPoolId=user_pool_id, Username=username, DeviceKey=key
+            )
+        except client.exceptions.ResourceNotFoundException as error:
+            # Keep Cognito's error as the cause, as it says which resource was missing
+            raise DeviceNotFoundError(
+                f"No device [{key}] was found for the user [{username}]"
+            ) from error
+        return cls.from_response(user_pool_id, username, response["Device"])
+
+    @classmethod
+    def get_all(cls, user_pool_id: str, username: str) -> dict[str, Self]:
+        """Get every device a user pool tracks for a user, by device key, across every page.
+
+        Args:
+            user_pool_id: The ID of the user pool tracking the devices
+            username: The username of the user the devices belong to
+        """
+        client = _client(_pool_region(user_pool_id))
+        request: AdminListDevicesRequestTypeDef = {
+            "UserPoolId": user_pool_id,
+            "Username": username,
+            "Limit": _PAGE_SIZE,
+        }
+        devices: dict[str, Self] = {}
+        while True:
+            response = client.admin_list_devices(**request)
+            # Index each device by its key, which Cognito keeps unique per user
+            for listed in response["Devices"]:
+                device = cls.from_response(user_pool_id, username, listed)
+                devices[device.key] = device
+            # A pagination token means there are more devices to fetch
+            if "PaginationToken" in response:
+                request["PaginationToken"] = response["PaginationToken"]
+            else:
+                return devices
+
+    @property
+    def region(self) -> str:
+        """The AWS region of the user pool tracking the device."""
+        region = _pool_region(self.user_pool_id)
+        return region
 
     @property
     def name(self) -> str | None:
@@ -129,10 +204,10 @@ class CognitoDevice:
 
     def forget(self) -> None:
         """Stop tracking the device, so the next sign-in on it is as a new device."""
-        log.info("Forgetting device %s of user %s", self.key, self.user.sub)
-        _client(self.user.region).admin_forget_device(
-            UserPoolId=self.user.user_pool_id,
-            Username=self.user.username,
+        log.info("Forgetting device %s", self.key)
+        _client(self.region).admin_forget_device(
+            UserPoolId=self.user_pool_id,
+            Username=self.username,
             DeviceKey=self.key,
         )
 
@@ -143,10 +218,10 @@ class CognitoDevice:
             remembered: Whether the device should be remembered
         """
         status = "remembered" if remembered else "not_remembered"
-        log.info("Marking device %s of user %s %s", self.key, self.user.sub, status)
-        _client(self.user.region).admin_update_device_status(
-            UserPoolId=self.user.user_pool_id,
-            Username=self.user.username,
+        log.info("Marking device %s %s", self.key, status)
+        _client(self.region).admin_update_device_status(
+            UserPoolId=self.user_pool_id,
+            Username=self.username,
             DeviceKey=self.key,
             DeviceRememberedStatus=status,
         )
@@ -207,7 +282,7 @@ class CognitoUser[R = object]:
                 groups=tuple(cognito_identity["groups"] or ()),
                 claims=cognito_identity["claims"],
                 user_pool_id=user_pool_id,
-                region=user_pool_id.split("_", 1)[0],
+                region=_pool_region(user_pool_id),
                 pool=user_pools.names.get(user_pool_id) if user_pools else None,
             )
         raise NotCognitoUserError("The caller isn't signed in with a Cognito user pool")
@@ -224,25 +299,8 @@ class CognitoUser[R = object]:
         return record
 
     def devices(self) -> dict[str, CognitoDevice]:
-        """Get the devices the user pool tracks for the user, by device key, across every page."""
-        client = _client(self.region)
-        request: AdminListDevicesRequestTypeDef = {
-            "UserPoolId": self.user_pool_id,
-            "Username": self.username,
-            "Limit": _PAGE_SIZE,
-        }
-        devices: dict[str, CognitoDevice] = {}
-        while True:
-            response = client.admin_list_devices(**request)
-            # Index each device by its key, which Cognito keeps unique per user
-            for listed in response["Devices"]:
-                device = CognitoDevice.from_response(self, listed)
-                devices[device.key] = device
-            # A pagination token means there are more devices to fetch
-            if "PaginationToken" in response:
-                request["PaginationToken"] = response["PaginationToken"]
-            else:
-                return devices
+        """Get every device the user pool tracks for the user, by device key."""
+        return CognitoDevice.get_all(self.user_pool_id, self.username)
 
     def device(self, key: str) -> CognitoDevice:
         """Get one device the user pool tracks for the user, without listing the rest.
@@ -254,16 +312,4 @@ class CognitoUser[R = object]:
             DeviceNotFoundError: If Cognito finds no device with that key for the user,
                 or no user pool with the user's pool ID
         """
-        client = _client(self.region)
-        try:
-            response = client.admin_get_device(
-                UserPoolId=self.user_pool_id,
-                Username=self.username,
-                DeviceKey=key,
-            )
-        except client.exceptions.ResourceNotFoundException as error:
-            # Keep Cognito's error as the cause, as it says which resource was missing
-            raise DeviceNotFoundError(
-                f"No device [{key}] was found for the user [{self.sub}]"
-            ) from error
-        return CognitoDevice.from_response(self, response["Device"])
+        return CognitoDevice.get(self.user_pool_id, self.username, key)

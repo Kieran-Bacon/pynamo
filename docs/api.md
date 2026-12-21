@@ -316,6 +316,11 @@ what was missing, is kept as its `__cause__`. Each device has its `key`, `name`,
 forgotten with `forget()`, or marked remembered or not with `set_remembered()`. Device
 tracking must be turned on for the user pool, or `devices()` returns nothing.
 
+Without a `CognitoUser`, such as outside a resolver, use the classmethods
+`CognitoDevice.get_all(user_pool_id, username)` and
+`CognitoDevice.get(user_pool_id, username, key)`, which the user's methods call. A device
+holds the `user_pool_id` and `username` it belongs to.
+
 Devices are managed with Cognito's admin APIs, so the Lambda function needs the `cognito-idp:AdminListDevices`,
 `cognito-idp:AdminGetDevice`, `cognito-idp:AdminForgetDevice` and `cognito-idp:AdminUpdateDeviceStatus` permissions on
 the pool. Access is therefore controlled by the function's IAM role rather than the
