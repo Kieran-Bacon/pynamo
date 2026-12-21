@@ -352,10 +352,11 @@ class Router:
     def include_router(self, router: Router) -> None:
         """Add another router's resolvers and type settings to this one.
 
-        Both are copied, so ones registered on `router` afterwards aren't
-        included. A type's settings apply to every resolver of this router. Resolvers without their own authorisation modes take `router`'s
-        `default_auth` if it has one, and otherwise this router's; likewise resolvers
-        without their own middleware take `router`'s `middleware`.
+        Both are copied, so ones registered on `router` afterwards aren't included. A
+        type's settings apply to every resolver of this router. Resolvers without their
+        own authorisation modes take `router`'s `default_auth` if it has one, and
+        otherwise this router's; likewise resolvers without their own middleware take
+        `router`'s `middleware`.
 
         Raises:
             SchemaError: If the routers convert names differently, a resolver's name is
