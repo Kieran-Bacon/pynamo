@@ -1,6 +1,6 @@
 # Models
 
-`pynamo.models` is where data in a pynamo application is defined and stored. `DynamoModel` is a pydantic base class for items stored in a DynamoDB table. A model declares how its keys are built from its attributes, and can then be read with `get`, `query` and `scan`, and changed with `put`, `update`, `delete` and `remove`.
+`pynamo.models` is where data in a pynamo application is defined and stored. `DynamoModel` is a pydantic base class for items stored in a DynamoDB table. A model declares how its keys are built from its attributes, and can then be read with `get`, `find`, `query` and `scan`, and changed with `put`, `update`, `delete` and `remove`.
 
 The same classes are used by the rest of pynamo. [`pynamo.api`](api.md) publishes them as GraphQL types, and [`pynamo.streams`](streams.md) validates the item before and after each change as them. Every write made here, through `put`, `update`, `delete` or `remove`, is a change that stream handlers receive.
 
@@ -110,12 +110,19 @@ The default table is separate from the table an instance is attached to. An inst
 
 `Order.get({"customer_id": "c1", "date": "2024-01-01", "order_id": "o1"}, table=table)`
 builds the primary key from the `key` mapping and returns the item. The mapping must hold
-exactly the attributes the primary key is built from: a missing one raises `ValueError`
-(`KeyError` for a column key), and so does one the key doesn't use. The model is
-attached to the table and checkpointed.
+exactly the attributes the primary key is built from: a missing one raises
+`MissingAttributeError`, and one the key doesn't use raises `ValueError`. If no item has
+the key, it raises `ItemNotFoundError`. The model is attached to the table and
+checkpointed.
 
 For a model with a single item, whose key templates reference no attributes (e.g.
 `base=("SETTINGS", "SETTINGS")`), the key can be left out: `Settings.get()`.
+
+### `find`
+
+`Order.find(...)` takes the same arguments as `get` and returns the same model, but
+returns None rather than raising `ItemNotFoundError` when no item has the key. A key
+mapping that is missing an attribute still raises.
 
 ### `put`
 

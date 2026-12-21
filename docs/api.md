@@ -332,8 +332,10 @@ itself.
 Each field lists the authorisation modes allowed to call it with `auth`, any one of
 which is enough:
 
-- `Cognito(pools=..., groups=...)` allows users of the named user pools, or of every
-  pool if none are named. If it names groups, the user must be in at least one of them.
+- `Cognito(pools=..., groups=..., exclude_groups=...)` allows users of the named user
+  pools, or of every pool if none are named. If it names groups, the user must be in at
+  least one of them. If it names `exclude_groups`, a user in any of them is refused, even
+  if they're also in an allowed group.
 - `Iam()` allows callers signing their requests with AWS IAM.
 
 Pools are named in the router's `user_pools`, which maps each name to the pool's ID. The
@@ -364,6 +366,13 @@ def get_site(site_id: str) -> Site: ...
 Here any staff user may call `getSite`, but only client users in the `Owner` group, and
 backend services over IAM. Groups are checked against the caller's token, so removing a
 user from a group takes effect only when their token expires, an hour by default.
+
+`exclude_groups` suits user pools shared by different kinds of user. For example,
+`Cognito(groups=["Staff"], exclude_groups=["Client"])` refuses a staff user who is also
+in the `Client` group. AppSync's directives can't refuse a group, so excluded groups are
+only checked in the Lambda function (see [Checks in the Lambda
+function](#checks-in-the-lambda-function)).
+
 Requiring several groups at once needs a check in the resolver or in
 [middleware](#middleware). See [examples/auth.py](https://github.com/Kieran-Bacon/pynamo/blob/develop/examples/auth.py) for a runnable
 example.
@@ -391,11 +400,13 @@ Before decoding the arguments, the router checks the caller against the field's 
 - A user of a pool no `Cognito` mode allows raises `UserPoolNotAllowedError`. AppSync's
   group directives match group names in any user pool, so this check is what stops a
   client `Owner` calling a field meant for staff `Owner`s.
+- A user refused only because they're in an excluded group raises `ForbiddenError`
+  naming the excluded groups they're in.
 - Any other caller the modes don't allow raises `ForbiddenError`, which
   `UserPoolNotAllowedError` is a kind of.
 
-The pool check is only made here, so turning the checks off with
-`Router(enforce_auth=False)` leaves pools unchecked. A refused caller still costs a
+The pool and excluded group checks are only made here, so turning the checks off with
+`Router(enforce_auth=False)` leaves them unchecked. A refused caller still costs a
 Lambda invocation.
 
 ### Directives in the schema
@@ -409,6 +420,7 @@ getSite(siteId: String!): Site! @aws_cognito_user_pools @aws_iam
 
 AppSync can't limit groups per pool, so a field's `cognito_groups` are those of all its
 `Cognito` modes together, and are only printed when every one of them names groups.
+`exclude_groups` are never printed.
 
 Create the router with `multi_auth=True` when the API has authorisation modes besides
 its Cognito user pool, which must be the default mode. Then:

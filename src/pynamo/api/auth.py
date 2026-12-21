@@ -9,13 +9,13 @@ A field lists the modes that may call it, any one of which is enough:
     ])
 
 `Cognito` allows users of the named user pools (all of them if none are named), and
-only those in at least one of its groups if it names any. `Iam` allows callers signing
-requests with AWS IAM.
+only those in at least one of its groups if it names any, and in none of its
+`exclude_groups`. `Iam` allows callers signing requests with AWS IAM.
 
 `FieldAuth` holds a field's modes. It checks a caller against them before the resolver
 runs, and gives the AppSync directives enforcing them in the schema. AppSync's group
-directive matches group names in any user pool, so the user pool is only checked in the
-Lambda function.
+directive matches group names in any user pool and can't refuse a group, so the user
+pool and excluded groups are only checked in the Lambda function.
 """
 
 from collections.abc import Collection
@@ -47,33 +47,53 @@ def _names(kind: str, names: Collection[str] | None) -> frozenset[str] | None:
 class Cognito:
     """Allows users signed in with a Cognito user pool.
 
+    AppSync's group directive can't refuse a group, so `exclude_groups` is only checked
+    in the Lambda function and is left out of the schema's directives.
+
     Attributes:
         pools: The names of the user pools allowed, as given to the router's
             `user_pools`; None allows every pool
         groups: The groups allowed, of which the user must be in at least one; None
             allows every user of the pools
+        exclude_groups: The groups refused, even to a user in an allowed group; None
+            refuses no group
     """
 
     pools: Collection[str] | None = None
     groups: Collection[str] | None = None
+    exclude_groups: Collection[str] | None = None
 
     def __post_init__(self) -> None:
         """Check and freeze the pool and group names.
 
         Raises:
-            SchemaError: If either is a single string or empty
+            SchemaError: If any is a single string or empty
         """
         object.__setattr__(self, "pools", _names("pools", self.pools))
         object.__setattr__(self, "groups", _names("groups", self.groups))
+        object.__setattr__(
+            self, "exclude_groups", _names("exclude_groups", self.exclude_groups)
+        )
 
-    def allows(self, caller: Caller | None) -> bool:
-        """Whether the caller is a user of an allowed pool, in an allowed group."""
-        if not isinstance(caller, CognitoUser):
-            return False
+    def _admits(self, caller: CognitoUser) -> bool:
+        """Whether the user is of an allowed pool and in an allowed group."""
         # Pools and groups left as None don't limit the users allowed
         in_pool = self.pools is None or caller.pool in self.pools
         in_group = self.groups is None or not set(self.groups).isdisjoint(caller.groups)
         return in_pool and in_group
+
+    def excluded_groups_of(self, caller: CognitoUser) -> frozenset[str]:
+        """The excluded groups refusing a user that the pools and groups admit."""
+        if self.exclude_groups is not None and self._admits(caller):
+            return frozenset(self.exclude_groups).intersection(caller.groups)
+        return frozenset()
+
+    def allows(self, caller: Caller | None) -> bool:
+        """Whether the caller is a user of an allowed pool, in an allowed group and in
+        no excluded group."""
+        if isinstance(caller, CognitoUser):
+            return self._admits(caller) and not self.excluded_groups_of(caller)
+        return False
 
 
 @dataclass(frozen=True)
@@ -143,7 +163,8 @@ class FieldAuth:
 
         Raises:
             UserPoolNotAllowedError: If the caller is a user of a pool no mode allows
-            ForbiddenError: If the caller isn't allowed for any other reason
+            ForbiddenError: If the caller isn't allowed for any other reason, naming
+                the excluded groups they're in when those are what refuse them
         """
         for mode in self.modes:
             # IAM callers are only told apart by mode, Cognito users also by pool and group
@@ -164,6 +185,14 @@ class FieldAuth:
                 pool = caller.pool or caller.user_pool_id
                 raise UserPoolNotAllowedError(
                     f"{field} isn't available to users of the {pool!r} user pool"
+                )
+            # Say when an excluded group is at fault, as the user is in an allowed one
+            excluded = sorted(
+                {group for mode in in_pool for group in mode.excluded_groups_of(caller)}
+            )
+            if excluded:
+                raise ForbiddenError(
+                    f"{field} isn't available to members of {', '.join(excluded)}"
                 )
             # Every mode allowing the pool limits its groups, or the user was allowed
             groups = sorted({group for mode in in_pool for group in mode.groups or ()})
