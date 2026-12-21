@@ -217,9 +217,14 @@ class _Fields:
             name: (field.annotation, field)
             for name, field in self.model.model_fields.items()
         }
+        # A nested model may be any pydantic model, so hide failing values for it too
+        config: pydantic.ConfigDict = {
+            **self.model.model_config,
+            "hide_input_in_errors": True,
+        }
         return pydantic.create_model(
             f"{self.model.__name__}Fields",
-            __config__=self.model.model_config,
+            __config__=config,
             __validators__=validators,
             **fields,
         )

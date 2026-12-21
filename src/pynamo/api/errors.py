@@ -52,6 +52,14 @@ class CallerRecordError(GraphQLApiError, PermissionError):
     """
 
 
+class DeviceNotFoundError(GraphQLApiError, LookupError):
+    """Cognito found no device with the key asked for, for the user in their pool.
+
+    Cognito reports a missing user pool the same way, so this also covers a
+    `CognitoUser` built with a wrong pool ID. Cognito's own error is the `__cause__`.
+    """
+
+
 class ForbiddenError(GraphQLApiError, PermissionError):
     """The caller isn't allowed to use a field by any of its authorisation modes."""
 

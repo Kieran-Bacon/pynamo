@@ -132,7 +132,9 @@ rejected; use aware datetimes, such as [`pynamo.types.Datetime`](types.md#dateti
 
 Arguments are converted to Python and validated with pydantic before the resolver is
 called. Enum names become members, input objects become models, and `AWSJSON` text is
-parsed. Invalid arguments raise `ArgumentError`.
+parsed. Invalid arguments raise `ArgumentError`, which names the argument and the field
+in it, and says what's wrong. It never quotes the value sent, as Lambda logs the error. A
+validator's own message is passed on, so avoid putting the value in it.
 
 An argument is optional if its parameter has a default or accepts `None`:
 
@@ -299,19 +301,28 @@ it, only the user passed to the resolver does.
 @router.mutation()
 def forget_other_devices(user: CognitoUser, keep: str) -> int:
     """Forget every device the user has signed in on except one."""
-    others = [device for device in user.devices() if device.key != keep]
+    others = [device for key, device in user.devices().items() if key != keep]
     for device in others:
         device.forget()
     return len(others)
 ```
 
-`user.devices()` lists the devices the pool tracks for the user as `CognitoDevice`s, with
-their `key`, `name`, `attributes`, `remembered` status and timestamps. A device can be
+`user.devices()` returns the devices the pool tracks for the user as a dict of
+`CognitoDevice`s keyed by device key. To get one device without listing the rest, use
+`user.device(key)`, which raises `DeviceNotFoundError` if Cognito finds no device with
+that key for the user. Cognito reports a missing user pool the same way, so the error
+also covers a `CognitoUser` built with a wrong pool ID; Cognito's own error, which says
+what was missing, is kept as its `__cause__`. Each device has its `key`, `name`, `attributes`, `remembered` status and timestamps. A device can be
 forgotten with `forget()`, or marked remembered or not with `set_remembered()`. Device
 tracking must be turned on for the user pool, or `devices()` returns nothing.
 
+Without a `CognitoUser`, such as outside a resolver, use the classmethods
+`CognitoDevice.get_all(user_pool_id, username)` and
+`CognitoDevice.get(user_pool_id, username, key)`, which the user's methods call. A device
+holds the `user_pool_id` and `username` it belongs to.
+
 Devices are managed with Cognito's admin APIs, so the Lambda function needs the `cognito-idp:AdminListDevices`,
-`cognito-idp:AdminForgetDevice` and `cognito-idp:AdminUpdateDeviceStatus` permissions on
+`cognito-idp:AdminGetDevice`, `cognito-idp:AdminForgetDevice` and `cognito-idp:AdminUpdateDeviceStatus` permissions on
 the pool. Access is therefore controlled by the function's IAM role rather than the
 caller's token: a resolver can act on any user's devices if it builds a `CognitoUser`
 itself.

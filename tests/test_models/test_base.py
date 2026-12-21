@@ -1,9 +1,11 @@
 """Tests for reading and writing `DynamoModel`s with `pynamo.models.base`."""
 
+import traceback
 from typing import ClassVar
 from unittest.mock import Mock
 
 import botocore.exceptions
+import pydantic
 import pytest
 
 from pynamo.models import DynamoModel, KeyPair, LocalIndex, single_table_indexes
@@ -401,6 +403,17 @@ def test_get_without_a_key_still_requires_the_key_attributes(order_model, table)
     with pytest.raises(ValueError, match="Not all required attributes"):
         order_model.get(table=table)
     table.get_item.assert_not_called()
+
+
+def test_get_rejects_an_invalid_item_without_quoting_it(order_model, order_item, table):
+    table.get_item.return_value = {"Item": order_item(total="ann@private.example")}
+
+    with pytest.raises(pydantic.ValidationError, match="total") as raised:
+        order_model.get(ORDER_KEY_VALUES, table=table)
+
+    # Lambda logs the traceback of an uncaught error, so it can't hold stored values
+    logged = "".join(traceback.format_exception(raised.value))
+    assert "ann@private.example" not in logged
 
 
 def test_get_reports_a_missing_item(order_model, table):

@@ -6,6 +6,7 @@ from typing import Any
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 from botocore.stub import Stubber
 from mypy_boto3_cognito_idp.type_defs import DeviceTypeTypeDef
 
@@ -13,6 +14,7 @@ from pynamo.api import (
     AppSyncEvent,
     CognitoDevice,
     CognitoUser,
+    DeviceNotFoundError,
     NotCognitoUserError,
     cognito,
 )
@@ -120,7 +122,7 @@ def test_other_callers_are_not_cognito_users(identity):
 # Devices
 
 
-def test_devices_follow_every_page(user, stubber):
+def test_devices_follow_every_page(stubber):
     expected = {"UserPoolId": _POOL, "Username": "ada", "Limit": 60}
     stubber.add_response(
         "admin_list_devices",
@@ -133,30 +135,84 @@ def test_devices_follow_every_page(user, stubber):
         {**expected, "PaginationToken": "t1"},
     )
 
-    devices = user.devices()
+    devices = CognitoDevice.get_all(_POOL, "ada")
 
-    assert [device.key for device in devices] == ["k1", "k2"]
-    assert devices[0].name == "Phone"
-    assert devices[0].created == _CREATED
-    assert devices[1].name is None
-    assert all(device.user is user for device in devices)
+    assert list(devices) == ["k1", "k2"]
+    assert all(key == device.key for key, device in devices.items())
+    assert devices["k1"].name == "Phone"
+    assert devices["k1"].created == _CREATED
+    assert devices["k2"].name is None
+    assert all(device.username == "ada" for device in devices.values())
+    assert all(device.user_pool_id == _POOL for device in devices.values())
 
 
-def test_device_is_forgotten(user, stubber):
+def test_device_is_fetched_by_key(stubber):
+    stubber.add_response(
+        "admin_get_device",
+        {"Device": _device("k1", device_name="Phone")},
+        {"UserPoolId": _POOL, "Username": "ada", "DeviceKey": "k1"},
+    )
+
+    device = CognitoDevice.get(_POOL, "ada", "k1")
+
+    assert device.key == "k1"
+    assert device.name == "Phone"
+    assert device.username == "ada"
+    assert device.user_pool_id == _POOL
+
+
+def test_unknown_device_raises_with_cognitos_error(stubber):
+    stubber.add_client_error(
+        "admin_get_device",
+        service_error_code="ResourceNotFoundException",
+        expected_params={"UserPoolId": _POOL, "Username": "ada", "DeviceKey": "k9"},
+    )
+
+    with pytest.raises(DeviceNotFoundError) as raised:
+        CognitoDevice.get(_POOL, "ada", "k9")
+
+    assert str(raised.value) == "No device [k9] was found for the user [ada]"
+    assert isinstance(raised.value.__cause__, ClientError)
+    assert (
+        raised.value.__cause__.response["Error"]["Code"] == "ResourceNotFoundException"
+    )
+
+
+def test_user_lists_their_devices(user, stubber):
+    stubber.add_response(
+        "admin_list_devices",
+        {"Devices": [_device("k1")]},
+        {"UserPoolId": _POOL, "Username": "ada", "Limit": 60},
+    )
+
+    assert list(user.devices()) == ["k1"]
+
+
+def test_user_gets_one_of_their_devices(user, stubber):
+    stubber.add_response(
+        "admin_get_device",
+        {"Device": _device("k1")},
+        {"UserPoolId": _POOL, "Username": "ada", "DeviceKey": "k1"},
+    )
+
+    assert user.device("k1").key == "k1"
+
+
+def test_device_is_forgotten(stubber):
     stubber.add_response(
         "admin_forget_device",
         {},
         {"UserPoolId": _POOL, "Username": "ada", "DeviceKey": "k1"},
     )
 
-    CognitoDevice.from_response(user, _device("k1")).forget()
+    CognitoDevice.from_response(_POOL, "ada", _device("k1")).forget()
 
 
 @pytest.mark.parametrize(
     ("remembered", "status"),
     [(True, "remembered"), (False, "not_remembered")],
 )
-def test_device_remembered_status_is_set(user, stubber, remembered, status):
+def test_device_remembered_status_is_set(stubber, remembered, status):
     stubber.add_response(
         "admin_update_device_status",
         {},
@@ -167,7 +223,7 @@ def test_device_remembered_status_is_set(user, stubber, remembered, status):
             "DeviceRememberedStatus": status,
         },
     )
-    device = CognitoDevice.from_response(user, _device("k1"))
+    device = CognitoDevice.from_response(_POOL, "ada", _device("k1"))
 
     device.set_remembered(remembered)
 

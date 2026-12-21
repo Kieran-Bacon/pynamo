@@ -21,6 +21,7 @@ import pydantic
 from boto3.dynamodb.conditions import Attr, ConditionBase, Key
 from mypy_boto3_dynamodb.service_resource import Table
 
+from .._privacy import describe_failures
 from .conditions import BeginsWith, Comparator, Equal
 from .meta import DynamoMeta
 from .updates import _Fields, _UpdateExpression
@@ -184,6 +185,22 @@ class DynamoModel(pydantic.BaseModel):
         return request
 
     @classmethod
+    def _warn_invalid(cls, invalid: InvalidItem, table: Table) -> None:
+        """Warn of an item read from `table` that failed to validate as this model.
+
+        The item is named by its primary key and each failure by its location and type,
+        so its stored values never reach the logs.
+        """
+        log.warning(
+            "Invalid %s item %s in %s, %s error(s): %s",
+            cls.__name__,
+            cls._meta.primary_index.stored_key(invalid.item),
+            table.name,
+            invalid.error.error_count(),
+            describe_failures(invalid.error),
+        )
+
+    @classmethod
     def _page(
         cls,
         table: Table,
@@ -232,20 +249,8 @@ class DynamoModel(pydantic.BaseModel):
             len(errors),
             token is not None,
         )
-        # Warn of each invalid item by its key and failure, never its stored values
         for invalid in errors:
-            failures = [
-                f"{'.'.join(map(str, detail['loc']))} ({detail['type']})"
-                for detail in invalid.error.errors(include_input=False)
-            ]
-            log.warning(
-                "Invalid %s item %s in %s, %s error(s): %s",
-                cls.__name__,
-                cls._meta.primary_index.stored_key(invalid.item),
-                table.name,
-                invalid.error.error_count(),
-                ", ".join(failures),
-            )
+            cls._warn_invalid(invalid, table)
         return Page(items=items, errors=errors, token=token)
 
     @classmethod
@@ -955,6 +960,8 @@ class DynamoModel(pydantic.BaseModel):
     model_config = pydantic.ConfigDict(
         arbitrary_types_allowed=True,
         validate_assignment=True,
+        # Errors can end up in logs, so they don't quote the values that failed
+        hide_input_in_errors=True,
         json_encoders={
             datetime.datetime: lambda dt: dt.isoformat(),
             datetime.date: lambda dt: dt.isoformat(),

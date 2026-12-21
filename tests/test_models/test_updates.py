@@ -1,5 +1,7 @@
 """Tests for partial updates with `DynamoModel.update` and `pynamo.models.updates`."""
 
+import traceback
+
 import botocore.exceptions
 import pydantic
 import pytest
@@ -93,6 +95,23 @@ def test_returns_the_updated_model_attached_and_checkpointed(table):
     assert account.model_dump() == Account.model_validate(ACCOUNT_ITEM).model_dump()
     assert account._table is table
     assert account._checkpoint is not None
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"likes": "ann@private.example"},
+        # A nested model that isn't a DynamoModel, updated partially and replaced whole
+        {"identity": {"username": ["ann@private.example"]}},
+        {"identity": ["ann@private.example"]},
+    ],
+)
+def test_invalid_values_are_not_quoted(table, changes):
+    with pytest.raises(pydantic.ValidationError) as raised:
+        Account.update(ACCOUNT_KEY, changes, table=table)
+
+    logged = "".join(traceback.format_exception(raised.value))
+    assert "ann@private.example" not in logged
 
 
 def test_invalid_values_and_unknown_fields_are_rejected(table):

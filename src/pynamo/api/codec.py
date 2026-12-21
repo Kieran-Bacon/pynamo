@@ -7,6 +7,9 @@ and each value is then validated against its parameter's annotation with pydanti
 `encode_result` turns what a resolver returns into JSON for AppSync, following the
 same type mapping as the schema. Only the fields the request selected are read, so a
 property such as `User.posts` only runs when a client asks for it.
+
+Lambda logs the errors raised here, so they say what's wrong with an argument without
+quoting its value, which may be personal data.
 """
 
 import datetime
@@ -78,7 +81,7 @@ def _decode(value: Any, annotation: Any, converter: NameConverter) -> Any:
     # Lists are decoded item by item
     if origin in (list, set, frozenset):
         if not isinstance(value, list):
-            raise ArgumentError(f"expected a list, got {value!r}")
+            raise ArgumentError(f"expected a list, got {type(value).__name__}")
         (item,) = typing.get_args(annotation)
         return [_decode(entry, item, converter) for entry in value]
 
@@ -98,15 +101,16 @@ def _decode(value: Any, annotation: Any, converter: NameConverter) -> Any:
     if issubclass(annotation, enum.Enum):
         try:
             return annotation[value]
-        except KeyError as error:
+        except KeyError:
+            # The KeyError quotes the value, so is left out of the traceback
             raise ArgumentError(
-                f"{value!r} isn't a member of {annotation.__name__}"
-            ) from error
+                f"the value isn't a member of {annotation.__name__}"
+            ) from None
 
     # Input objects are renamed to Python field names, decoding each field in turn
     if issubclass(annotation, pydantic.BaseModel):
         if not isinstance(value, Mapping):
-            raise ArgumentError(f"expected an object, got {value!r}")
+            raise ArgumentError(f"expected an object, got {type(value).__name__}")
         fields = _fields(annotation, converter, True)
         decoded = {}
         for name, entry in value.items():
@@ -136,6 +140,20 @@ def _argument_specs(
             adapter=pydantic.TypeAdapter(argument.annotation),
         )
     return specs
+
+
+def _describe_invalid(error: pydantic.ValidationError) -> str:
+    """Say where an argument is invalid and why, for the client that sent it.
+
+    Pydantic's messages are kept, as they and custom validators' tell the client what
+    to correct, but the value they're about is left out.
+    """
+    problems = []
+    for detail in error.errors(include_input=False, include_url=False):
+        # A failure of the argument itself, rather than something in it, has no location
+        location = ".".join(map(str, detail["loc"]))
+        problems.append(f"{location}: {detail['msg']}" if location else detail["msg"])
+    return "; ".join(problems)
 
 
 def decode_arguments(
@@ -187,7 +205,10 @@ def decode_arguments(
         except ArgumentError as error:
             raise ArgumentError(f"Argument {graphql_name!r}: {error}") from error
         except pydantic.ValidationError as error:
-            raise ArgumentError(f"Argument {graphql_name!r}: {error}") from error
+            # Pydantic's error quotes the value, so is left out of the traceback
+            raise ArgumentError(
+                f"Argument {graphql_name!r}: {_describe_invalid(error)}"
+            ) from None
     return kwargs
 
 

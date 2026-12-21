@@ -132,6 +132,28 @@ def test_query_collects_items_that_fail_validation(table):
     assert page.errors[0].item["SK"] == "POST#p1"
 
 
+def test_query_warns_of_invalid_items_without_their_values(table, caplog):
+    table.query.return_value = {"Items": [USER_ITEM, POST_ITEM | {"title": 98765}]}
+
+    DynamoCollection(User, Post).query({"user_id": "u1"}, table=table)
+
+    # The item is named as its model, by its key and failing field, but not its value
+    (record,) = [r for r in caplog.records if r.levelname == "WARNING"]
+    message = record.getMessage()
+    assert message.startswith("Invalid Post item {'PK': 'USER#u1', 'SK': 'POST#p1'}")
+    assert "title (string_type)" in message
+    assert "98765" not in message
+
+
+def test_query_names_an_item_of_no_model_by_its_key_only(table):
+    stray = {"PK": "USER#u1", "SK": "INVOICE#i1", "email": "ann@private.example"}
+    table.query.return_value = {"Items": [stray]}
+
+    with pytest.raises(ValueError, match="INVOICE#i1") as raised:
+        DynamoCollection(User, Post).query({"user_id": "u1"}, table=table)
+    assert "ann@private.example" not in str(raised.value)
+
+
 def test_pages_are_read_by_model(table):
     second_post = POST_ITEM | {"SK": "POST#p2", "post_id": "p2"}
     table.query.return_value = {"Items": [USER_ITEM, POST_ITEM, second_post]}

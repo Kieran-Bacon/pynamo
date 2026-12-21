@@ -3,6 +3,7 @@
 import base64
 import json
 import logging
+import traceback
 from typing import Any
 from unittest.mock import Mock
 
@@ -18,6 +19,12 @@ from pynamo.streams import (
 from pynamo.streams.events import EventName, KinesisEventRecord
 
 _serializer = TypeSerializer()
+
+SECRET = "ann@private.example"
+"""A stored value that must never reach the logs."""
+
+KEYS = {"PK": "USER#u1", "SK": "PROFILE"}
+"""The primary key of the changed items."""
 
 
 class User(pydantic.BaseModel):
@@ -46,7 +53,7 @@ def _record(
     sequence_number: str = "1",
 ) -> KinesisEventRecord:
     """Build a Kinesis record carrying a DynamoDB change of the given images."""
-    dynamodb: dict[str, Any] = {"Keys": {}}
+    dynamodb: dict[str, Any] = {"Keys": _image(KEYS)}
     if old is not None:
         dynamodb["OldImage"] = _image(old)
     if new is not None:
@@ -159,6 +166,52 @@ def test_raise_on_error_propagates_handler_failures(stream, context, caplog):
     ):
         stream.lambda_handler({"Records": [record]}, context, raise_on_error=True)
     assert caplog.records
+
+
+def test_handler_failures_are_logged_by_key_without_values(stream, context, caplog):
+    stream.handle(User)(Mock(__name__="failing", side_effect=RuntimeError("boom")))
+
+    old = {"user_id": "u1", "email": SECRET}
+    new = {"user_id": "u1", "email": f"new-{SECRET}"}
+    with caplog.at_level(logging.DEBUG, logger="pynamo"):
+        stream.lambda_handler(
+            {"Records": [_record("MODIFY", old=old, new=new)]}, context
+        )
+
+    # The item is traceable by its key, and the handler's exception is still there
+    assert f"MODIFY change for User {KEYS}" in caplog.text
+    assert "RuntimeError: boom" in caplog.text
+    assert SECRET not in caplog.text
+
+
+def test_unmatched_changes_are_explained_without_values(stream, caplog):
+    stream.handle(Order)(Mock(__name__="handler"))
+
+    record = _record("INSERT", new={"order_id": "o1", "total": SECRET})
+    with (
+        caplog.at_level(logging.DEBUG, logger="pynamo"),
+        pytest.raises(HandlerNotFoundError) as raised,
+    ):
+        stream.parse_record(record)
+
+    # The log says why the model rejected the change; the error says which item it was
+    assert "Order rejected the INSERT change: total (int_parsing)" in caplog.text
+    assert str(KEYS) in str(raised.value)
+
+    # Lambda logs the traceback of an uncaught exception, so it's checked as well
+    assert SECRET not in caplog.text + "".join(traceback.format_exception(raised.value))
+
+
+def test_a_new_image_the_model_rejects_raises_without_values(stream):
+    stream.handle(Order)(Mock(__name__="handler"))
+
+    old = {"order_id": "o1", "total": 3}
+    record = _record("MODIFY", old=old, new={"order_id": "o1", "total": SECRET})
+    with pytest.raises(HandlerNotFoundError, match="total") as raised:
+        stream.parse_record(record)
+
+    assert str(KEYS) in str(raised.value)
+    assert SECRET not in "".join(traceback.format_exception(raised.value))
 
 
 def test_add_merges_registrations_per_event(stream):
