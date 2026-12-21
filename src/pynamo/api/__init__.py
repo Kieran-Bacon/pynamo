@@ -13,6 +13,7 @@ from .cognito import CognitoDevice, CognitoUser
 from .errors import (
     ArgumentError,
     CallerRecordError,
+    DeviceNotFoundError,
     ForbiddenError,
     GraphQLApiError,
     NotCognitoUserError,
@@ -48,6 +49,7 @@ __all__ = [
     "CognitoDevice",
     "CognitoIdentity",
     "CognitoUser",
+    "DeviceNotFoundError",
     "ForbiddenError",
     "GraphQLApiError",
     "Iam",

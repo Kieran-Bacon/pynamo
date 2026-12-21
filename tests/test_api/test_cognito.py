@@ -6,6 +6,7 @@ from typing import Any
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 from botocore.stub import Stubber
 from mypy_boto3_cognito_idp.type_defs import DeviceTypeTypeDef
 
@@ -13,6 +14,7 @@ from pynamo.api import (
     AppSyncEvent,
     CognitoDevice,
     CognitoUser,
+    DeviceNotFoundError,
     NotCognitoUserError,
     cognito,
 )
@@ -135,11 +137,43 @@ def test_devices_follow_every_page(user, stubber):
 
     devices = user.devices()
 
-    assert [device.key for device in devices] == ["k1", "k2"]
-    assert devices[0].name == "Phone"
-    assert devices[0].created == _CREATED
-    assert devices[1].name is None
-    assert all(device.user is user for device in devices)
+    assert list(devices) == ["k1", "k2"]
+    assert all(key == device.key for key, device in devices.items())
+    assert devices["k1"].name == "Phone"
+    assert devices["k1"].created == _CREATED
+    assert devices["k2"].name is None
+    assert all(device.user is user for device in devices.values())
+
+
+def test_device_is_fetched_by_key(user, stubber):
+    stubber.add_response(
+        "admin_get_device",
+        {"Device": _device("k1", device_name="Phone")},
+        {"UserPoolId": _POOL, "Username": "ada", "DeviceKey": "k1"},
+    )
+
+    device = user.device("k1")
+
+    assert device.key == "k1"
+    assert device.name == "Phone"
+    assert device.user is user
+
+
+def test_unknown_device_raises_with_cognitos_error(user, stubber):
+    stubber.add_client_error(
+        "admin_get_device",
+        service_error_code="ResourceNotFoundException",
+        expected_params={"UserPoolId": _POOL, "Username": "ada", "DeviceKey": "k9"},
+    )
+
+    with pytest.raises(DeviceNotFoundError) as raised:
+        user.device("k9")
+
+    assert str(raised.value) == "No device [k9] was found for the user [s1]"
+    assert isinstance(raised.value.__cause__, ClientError)
+    assert (
+        raised.value.__cause__.response["Error"]["Code"] == "ResourceNotFoundException"
+    )
 
 
 def test_device_is_forgotten(user, stubber):

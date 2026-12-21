@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file.
 
 ### Changed
 
+- `CognitoUser.devices()` returns a dict of `CognitoDevice`s keyed by device key, so a device can be looked up directly. It returned a list. This is a breaking change for code that indexes or iterates the result as a list.
+
 - Items a `DynamoCollection` query returns that fail validation are logged at `WARNING`, as a model's `query` and `scan` do, naming the item's model, primary key, table and each failing field and error type, without the item's stored values. They were logged whole at `DEBUG`.
 
 - `DynamoStreamHandler` no longer puts item values in its logs or errors. A handler's failure is logged with the item's primary key rather than its old and new images, a model rejecting a change is logged at `DEBUG` by each failing field and error type, and `HandlerNotFoundError` names the item by its key rather than quoting it.
@@ -17,6 +19,8 @@ All notable changes to this project are documented in this file.
 - `ArgumentError` messages, which AppSync passes to the client, say which argument or field is invalid and why, without quoting the value sent. Clients that match on the old text will need updating.
 
 ### Added
+
+- `CognitoUser.device(key)` gets one device by its key without listing the user's other devices. It raises the new `DeviceNotFoundError` if Cognito finds no device with that key for the user, or no pool with the user's pool ID, with Cognito's error as its cause. It uses Cognito's `AdminGetDevice`, so the Lambda function needs the `cognito-idp:AdminGetDevice` permission on the pool.
 
 - `ParsedChange.keys`, the primary key of the changed item.
 

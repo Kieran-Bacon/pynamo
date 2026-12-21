@@ -9,8 +9,8 @@ pool can be told apart by name rather than ID.
 
 Devices are managed with Cognito's admin APIs, as AppSync doesn't reliably pass the
 user's access token. The Lambda function therefore needs the matching IAM permissions
-on the pool: `cognito-idp:AdminListDevices`, `cognito-idp:AdminForgetDevice` and
-`cognito-idp:AdminUpdateDeviceStatus`.
+on the pool: `cognito-idp:AdminListDevices`, `cognito-idp:AdminGetDevice`,
+`cognito-idp:AdminForgetDevice` and `cognito-idp:AdminUpdateDeviceStatus`.
 """
 
 import logging
@@ -26,7 +26,7 @@ from mypy_boto3_cognito_idp.type_defs import (
     DeviceTypeTypeDef,
 )
 
-from .errors import NotCognitoUserError
+from .errors import DeviceNotFoundError, NotCognitoUserError
 from .events import AppSyncEvent, CognitoIdentity
 
 log = logging.getLogger(__name__)
@@ -100,7 +100,7 @@ class CognitoDevice:
 
     @classmethod
     def from_response(cls, user: CognitoUser, device: DeviceTypeTypeDef) -> Self:
-        """Build a device from one listed by Cognito's `AdminListDevices`."""
+        """Build a device from one returned by Cognito's `AdminListDevices` or `AdminGetDevice`."""
         # Attributes arrive as name and value pairs, and a value may be left out
         attributes = {
             attribute["Name"]: attribute.get("Value", "")
@@ -223,23 +223,47 @@ class CognitoUser[R = object]:
         record = cast(R, self._record)
         return record
 
-    def devices(self) -> list[CognitoDevice]:
-        """List the devices the user pool tracks for the user, across every page."""
+    def devices(self) -> dict[str, CognitoDevice]:
+        """Get the devices the user pool tracks for the user, by device key, across every page."""
         client = _client(self.region)
         request: AdminListDevicesRequestTypeDef = {
             "UserPoolId": self.user_pool_id,
             "Username": self.username,
             "Limit": _PAGE_SIZE,
         }
-        devices: list[CognitoDevice] = []
+        devices: dict[str, CognitoDevice] = {}
         while True:
             response = client.admin_list_devices(**request)
-            devices.extend(
-                CognitoDevice.from_response(self, device)
-                for device in response["Devices"]
-            )
+            # Index each device by its key, which Cognito keeps unique per user
+            for listed in response["Devices"]:
+                device = CognitoDevice.from_response(self, listed)
+                devices[device.key] = device
             # A pagination token means there are more devices to fetch
             if "PaginationToken" in response:
                 request["PaginationToken"] = response["PaginationToken"]
             else:
                 return devices
+
+    def device(self, key: str) -> CognitoDevice:
+        """Get one device the user pool tracks for the user, without listing the rest.
+
+        Args:
+            key: The device's key
+
+        Raises:
+            DeviceNotFoundError: If Cognito finds no device with that key for the user,
+                or no user pool with the user's pool ID
+        """
+        client = _client(self.region)
+        try:
+            response = client.admin_get_device(
+                UserPoolId=self.user_pool_id,
+                Username=self.username,
+                DeviceKey=key,
+            )
+        except client.exceptions.ResourceNotFoundException as error:
+            # Keep Cognito's error as the cause, as it says which resource was missing
+            raise DeviceNotFoundError(
+                f"No device [{key}] was found for the user [{self.sub}]"
+            ) from error
+        return CognitoDevice.from_response(self, response["Device"])
