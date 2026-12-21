@@ -10,6 +10,8 @@ All notable changes to this project are documented in this file.
 
 - `DynamoModel.patch(changes)` updates a model's item with a mapping of changes, as the classmethod `update` does, when the model is already in hand. The item is found by the model's primary key. Afterwards the model takes the stored item and is attached and checkpointed, so local edits not yet put are replaced.
 
+- `UnsupportedError`, exported from `pynamo.api`, for actions the caller asked for that can't be performed. `UnsupportedCallerError` is now a subclass of it, and is still a `PermissionError`.
+
 ### Changed
 
 - `dict[K, Model]`, for a pydantic model, is published in results as a list of `<Model>Entry` types with a `key` and a `value`, rather than as `AWSJSON`. Clients must select the fields they want, and receive a list. This is a breaking change for APIs returning such a mapping. Other dicts are still `AWSJSON`.

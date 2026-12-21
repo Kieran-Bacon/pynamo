@@ -646,6 +646,9 @@ does. A router that can't be imported or published exits with status 2.
 - `ForbiddenError`: the caller isn't allowed by any of the field's authorisation modes.
 - `UserPoolNotAllowedError`: a `ForbiddenError` for a Cognito user whose pool the field
   doesn't allow.
+- `UnsupportedError`: the caller asked for an action that can't be performed. It's the
+  base class for errors that name a specific reason, such as `UnsupportedCallerError`.
+  Subclass it for the app's own unsupported actions.
 - `NotCognitoUserError`, `NotIamCallerError` and `UnsupportedCallerError`: a resolver
   asks for a `CognitoUser`, `IamCaller` or `Caller`, and the caller isn't one.
 - `CallerRecordError`: a resolver asks for a `CognitoUser[Staff]`, and middleware

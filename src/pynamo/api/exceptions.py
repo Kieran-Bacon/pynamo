@@ -37,7 +37,15 @@ class NotIamCallerError(GraphQLApiError, PermissionError):
     """A resolver asked for an `IamCaller`, but the caller isn't authorised by IAM."""
 
 
-class UnsupportedCallerError(GraphQLApiError, PermissionError):
+class UnsupportedError(GraphQLApiError):
+    """The caller asked for an action that can't be performed.
+
+    Base class for errors where the request is understood but isn't supported, e.g. for
+    this kind of caller. Subclass it to name the specific reason.
+    """
+
+
+class UnsupportedCallerError(UnsupportedError, PermissionError):
     """A resolver asked for a `Caller`, but the caller is neither Cognito nor IAM.
 
     Raised for callers authorised by an API key, OpenID Connect or a Lambda authoriser.
