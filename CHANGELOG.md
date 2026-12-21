@@ -10,6 +10,8 @@ All notable changes to this project are documented in this file.
 
 - `DynamoModel.find(key)` gets an item as `get` does, but returns None when no item has the key rather than raising `ItemNotFoundError`.
 
+- `Cognito(exclude_groups=[...])` refuses a user in any of the named groups, even if they're in an allowed group. The `ForbiddenError` names the excluded groups the user is in. AppSync's directives can't refuse a group, so the exclusion is only checked in the Lambda function and isn't printed in the schema.
+
 ### Changed
 
 - A key mapping missing an attribute, e.g. in `get`, `update`, `remove`, `query` or a `DynamoCollection` query, raises `MissingAttributeError` rather than `ValueError`. Its message names the missing attribute. This is a breaking change for code catching `ValueError` for it.
