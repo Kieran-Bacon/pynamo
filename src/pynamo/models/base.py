@@ -1,8 +1,9 @@
 """The `DynamoModel` base class for pydantic models stored in a DynamoDB table.
 
 Subclasses declare their storage settings in a nested `Meta` class (see `.meta`), whose
-`indexes` describe the table's keys (see `.indexes`). They gain `get`, `query` and `scan`,
-which return one page, with `query_pages` and `scan_pages` to read every page (see
+`indexes` describe the table's keys (see `.indexes`). They gain `get` (or `find`, which
+returns None for a missing item), `query` and `scan`, which return one page, with
+`query_pages` and `scan_pages` to read every page (see
 `.conditions` for comparators), `update` (see `.updates` for actions) and `attach` /
 `checkpoint` for change tracking. Every method takes a table, which defaults to the
 `Meta.table` or the one set with `default_table`.
@@ -522,6 +523,32 @@ class DynamoModel(pydantic.BaseModel):
         raise ItemNotFoundError(
             f"Could not find entry for key {item_key} in dynamo table {table}"
         )
+
+    @classmethod
+    def find(
+        cls, key: Mapping[str, Any] | None = None, *, table: Table | None = None
+    ) -> Self | None:
+        """Get an item by its primary key as `get` does, or None if no item has it. E.g.
+
+            post = Post.find({"user_id": "u1", "post_id": "p1"})
+            if post is None:
+                ...
+
+        Args:
+            key: Values for the attributes the primary key is built from, by name, or
+                None when the key templates reference no attributes
+            table: The table to read from, or None for the default table
+
+        Raises:
+            ValueError: If there is no table, DynamoDB rejects the request, or `key`
+                has an attribute the key doesn't use
+            MissingAttributeError: If `key` is missing an attribute the key needs
+        """
+        # Only a missing item becomes None; a malformed key still raises
+        try:
+            return cls.get(key, table=table)
+        except ItemNotFoundError:
+            return None
 
     def put(self, table: Table | None = None, allow_update: bool = True) -> Self:
         """Write this model and its index keys to a table.

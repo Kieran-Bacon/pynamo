@@ -429,6 +429,27 @@ def test_get_reports_a_missing_item(order_model, table):
         order_model.get(ORDER_KEY_VALUES, table=table)
 
 
+def test_find_returns_the_item_as_get_does(order_model, order_item, table):
+    table.get_item.return_value = {"Item": order_item()}
+
+    order = order_model.find(ORDER_KEY_VALUES, table=table)
+    assert order is not None
+    assert order._table is table
+    assert order._checkpoint is not None
+    table.get_item.assert_called_once_with(Key=ORDER_KEY)
+
+
+def test_find_returns_none_for_a_missing_item(order_model, table):
+    table.get_item.return_value = {}
+    assert order_model.find(ORDER_KEY_VALUES, table=table) is None
+
+
+def test_find_still_requires_the_key_attributes(order_model, table):
+    with pytest.raises(MissingAttributeError, match="missing attribute"):
+        order_model.find(table=table)
+    table.get_item.assert_not_called()
+
+
 # Delete
 
 

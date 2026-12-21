@@ -8,6 +8,8 @@ All notable changes to this project are documented in this file.
 
 - `ItemNotFoundError` and `MissingAttributeError`, exported from `pynamo.models`. Both are `KeyError`s. `get` and `update` raise `ItemNotFoundError` when no item has the key. `MissingAttributeError` is raised when a key mapping is missing an attribute the key is built from.
 
+- `DynamoModel.find(key)` gets an item as `get` does, but returns None when no item has the key rather than raising `ItemNotFoundError`.
+
 ### Changed
 
 - A key mapping missing an attribute, e.g. in `get`, `update`, `remove`, `query` or a `DynamoCollection` query, raises `MissingAttributeError` rather than `ValueError`. Its message names the missing attribute. This is a breaking change for code catching `ValueError` for it.
