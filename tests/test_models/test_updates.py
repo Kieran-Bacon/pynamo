@@ -1,4 +1,4 @@
-"""Tests for partial updates with `DynamoModel.update` and `pynamo.models.updates`."""
+"""Tests for partial updates with `DynamoModel.update`, `.patch` and `pynamo.models.updates`."""
 
 import traceback
 
@@ -265,6 +265,53 @@ def test_a_missing_item_is_a_key_error(table):
     )
     with pytest.raises(ItemNotFoundError, match="Could not find entry"):
         Account.update(ACCOUNT_KEY, {"likes": 1}, table=table)
+
+
+def test_patch_updates_the_models_item_and_takes_the_stored_state(table):
+    account = Account(account_id="a1", plan="pro", region="us").attach(table)
+    table.update_item.return_value = {"Attributes": ACCOUNT_ITEM | {"likes": 4}}
+
+    assert account.patch({"likes": Increment(1)}) is account
+
+    # The update is found by the model's key and applied by DynamoDB
+    arguments = table.update_item.call_args.kwargs
+    assert arguments["Key"] == {"PK": "ACCOUNT#a1", "SK": "ACCOUNT"}
+    assert "if_not_exists" in arguments["UpdateExpression"]
+
+    # Unsaved local values are replaced by the stored item
+    assert (account.plan, account.region, account.likes) == ("free", "eu", 4)
+    assert account._table is table
+    assert account._checkpoint == account._item()
+
+
+def test_patch_attaches_the_model_to_the_table_given(table):
+    account = Account(account_id="a1", plan="free", region="eu")
+
+    account.patch({"likes": 1}, table=table)
+
+    assert account._table is table
+    assert account._checkpoint is not None
+
+
+def test_patch_rejects_invalid_changes_without_changing_the_model(table):
+    account = Account(account_id="a1", plan="free", region="eu").attach(table)
+
+    with pytest.raises(pydantic.ValidationError):
+        account.patch({"likes": -1})
+
+    table.update_item.assert_not_called()
+    assert account.likes == 0
+
+
+def test_patch_of_a_missing_item_is_a_key_error(table):
+    table.update_item.side_effect = botocore.exceptions.ClientError(
+        {"Error": {"Code": "ConditionalCheckFailedException", "Message": "no"}},
+        "UpdateItem",
+    )
+    account = Account(account_id="a1", plan="free", region="eu")
+
+    with pytest.raises(ItemNotFoundError, match="Could not find entry"):
+        account.patch({"likes": 1}, table=table)
 
 
 # Putting mappings of models

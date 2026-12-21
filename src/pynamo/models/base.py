@@ -4,7 +4,8 @@ Subclasses declare their storage settings in a nested `Meta` class (see `.meta`)
 `indexes` describe the table's keys (see `.indexes`). They gain `get` (or `find`, which
 returns None for a missing item), `query` and `scan`, which return one page, with
 `query_pages` and `scan_pages` to read every page (see
-`.conditions` for comparators), `update` (see `.updates` for actions) and `attach` /
+`.conditions` for comparators), `update` (see `.updates` for actions), or `patch` on a
+model already in hand, and `attach` /
 `checkpoint` for change tracking. Every method takes a table, which defaults to the
 `Meta.table` or the one set with `default_table`.
 """
@@ -775,6 +776,48 @@ class DynamoModel(pydantic.BaseModel):
         new_obj.attach(table)
         new_obj.checkpoint()
         return new_obj
+
+    def patch(self, changes: Mapping[str, Any], table: Table | None = None) -> Self:
+        """Update this model's item with `changes`, as `update` does, then take its state.
+
+        The item is found by the primary key generated from the model. Once DynamoDB
+        has applied the changes, the model takes the whole stored item and is
+        attached to the table and checkpointed. So local edits not yet `put` are
+        replaced by the stored values. E.g.
+
+            post = Post.get({"user_id": "u1", "post_id": "p1"})
+            post.patch({"title": "New", "likes": Increment(1)})
+
+        Args:
+            changes: The new values of the other attributes, by name, as for `update`
+            table: The table to update; defaults to the table the model is attached
+                to, else the default table
+
+        Returns:
+            This model, for chaining
+
+        Raises:
+            TypeError: If a changed field doesn't exist on the model
+            ValueError: As for `update`
+            MissingAttributeError: If a changed index key needs a value that wasn't given
+            ItemNotFoundError: If no item has the model's primary key
+        """
+        table = table or self._table or self.default_table()
+
+        # Key templates may reference properties as well as fields, so read attributes
+        key = {
+            name: getattr(self, name) for name in self._meta.primary_index.attributes
+        }
+        updated = type(self).update(key, changes, table=table)
+
+        # Take the stored state directly, as assigning would re-run validation per field
+        self.__dict__.update(updated.__dict__)
+        object.__setattr__(
+            self, "__pydantic_fields_set__", set(updated.__pydantic_fields_set__)
+        )
+        self.attach(table)
+        self._checkpoint = updated._checkpoint
+        return self
 
     @classmethod
     def remove(
