@@ -8,7 +8,9 @@ is; any other value, including a model instance, replaces the attribute whole. E
     User.update({"user_id": "u1"}, {"identity": {"username": "new"}, "likes": Increment(1)})
 
 `UpdateAction`s such as `Increment` are computed by DynamoDB from the stored value.
-`_UpdateExpression` builds the update expression for both `update` and `put`.
+`_UpdateExpression` builds the update expression for both `update` and `put`. `put` sets
+changed attributes whole, except that fields annotated `dict[K, Model]` have only their
+changed entries set, so writers adding different entries don't overwrite each other.
 """
 
 import dataclasses
@@ -16,8 +18,8 @@ import decimal
 import functools
 import types
 import typing
-from collections.abc import Callable, Mapping
-from typing import Any
+from collections.abc import Callable, Collection, Mapping
+from typing import Annotated, Any, TypeAliasType
 
 import pydantic
 
@@ -114,25 +116,45 @@ class _UpdateExpression:
         placeholder_path = ".".join(self._name(name) for name in path)
         self._remove_clauses.append(placeholder_path)
 
-    def add_changes(self, before: Mapping[str, Any], after: Mapping[str, Any]) -> bool:
-        """Add clauses turning the stored item `before` into `after`.
+    def add_changes(
+        self,
+        before: Mapping[str, Any],
+        after: Mapping[str, Any],
+        by_entry: Collection[str] = (),
+        path: tuple[str, ...] = (),
+    ) -> bool:
+        """Add clauses turning the stored map `before` into `after`.
 
-        Top-level attributes that are new or changed are set; those gone are removed.
+        Attributes that are new or changed are set; those gone are removed.
+
+        Args:
+            before: The item, or the map at `path`, as it's stored
+            after: What it should become
+            by_entry: The attributes to change entry by entry, rather than whole, when
+                they're maps both before and after
+            path: The attribute names leading to the map, empty for the item itself
 
         Returns:
             Whether any attribute differs, so there is anything to update
         """
-        # The sentinel marks attributes absent from `before`
-        changed = [
-            name for name, value in after.items() if before.get(name, ...) != value
-        ]
-        removed = [name for name in before if name not in after]
+        for name, value in after.items():
+            # The sentinel marks attributes absent from `before`
+            stored = before.get(name, ...)
+            if stored == value:
+                continue
+            if (
+                name in by_entry
+                and isinstance(stored, Mapping)
+                and isinstance(value, Mapping)
+            ):
+                self.add_changes(stored, value, path=(*path, name))
+            else:
+                self.set((*path, name), value)
 
-        for name in changed:
-            self.set((name,), after[name])
-        for name in removed:
-            self.remove((name,))
-        return bool(changed or removed)
+        for name in before:
+            if name not in after:
+                self.remove((*path, name))
+        return before != after
 
     def arguments(self) -> dict[str, Any]:
         """Get the `update_item` arguments for the clauses added."""
@@ -169,11 +191,36 @@ def _nested_model(annotation: Any) -> type[pydantic.BaseModel] | None:
     return None
 
 
-class _Fields:
-    """A model's fields as `update` needs them, prepared once per model.
+def _unwrapped(annotation: Any) -> Any:
+    """Strip `Annotated`, type aliases and an optional None from an annotation."""
+    while True:
+        options = [arg for arg in typing.get_args(annotation) if arg is not type(None)]
+        origin = typing.get_origin(annotation)
+        if origin is Annotated:
+            annotation = options[0]
+        elif isinstance(annotation, TypeAliasType):
+            annotation = annotation.__value__
+        elif origin is types.UnionType and len(options) == 1:
+            annotation = options[0]
+        else:
+            return annotation
 
-    Stored names are read when the model is defined. Nested models and the validator
-    are prepared on first use, as field types may be forward references until then.
+
+def _is_model_mapping(annotation: Any) -> bool:
+    """Check whether a field is a `dict[K, Model]`, optionally None."""
+    annotation = _unwrapped(annotation)
+    if typing.get_origin(annotation) is dict:
+        value = _unwrapped(typing.get_args(annotation)[1])
+        return isinstance(value, type) and issubclass(value, pydantic.BaseModel)
+    return False
+
+
+class _Fields:
+    """A model's fields as `update` and `put` need them, prepared once per model.
+
+    Stored names are read when the model is defined. Nested models, mappings and the
+    validator are prepared on first use, as field types may be forward references until
+    then.
 
     Attributes:
         model: The model the fields belong to
@@ -197,6 +244,15 @@ class _Fields:
             if model is not None:
                 nested[name] = _Fields(model)
         return nested
+
+    @functools.cached_property
+    def _mappings(self) -> dict[str, str]:
+        """The stored name of each field that's a mapping of models, by field name."""
+        return {
+            name: self.attributes[name]
+            for name, field in self.model.model_fields.items()
+            if _is_model_mapping(field.annotation)
+        }
 
     @functools.cached_property
     def _validator(self) -> type[pydantic.BaseModel]:
@@ -247,6 +303,17 @@ class _Fields:
         # Dump just this field, as `put` would store it
         (stored,) = instance.model_dump(include={name}, by_alias=True).values()
         return getattr(instance, name), to_dynamo(stored)
+
+    def stored_mappings(self, given: Collection[str]) -> frozenset[str]:
+        """Get the attributes `put` can change entry by entry, by stored name.
+
+        Args:
+            given: The names of the fields the stored item had a value for. DynamoDB
+                can't set an entry of a map it doesn't hold, so others are left out
+        """
+        return frozenset(
+            attribute for name, attribute in self._mappings.items() if name in given
+        )
 
     def collect(
         self,

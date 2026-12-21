@@ -86,6 +86,8 @@ class DynamoModel(pydantic.BaseModel):
         _default_table: The table used when none is given, set with `default_table`
         _table: The table the model is attached to, if any
         _checkpoint: The stored item when last checkpointed, which `put` diffs against
+        _stored_mappings: The mappings of models the stored item has, which `put`
+            changes entry by entry
     """
 
     _meta: ClassVar[DynamoMeta]
@@ -95,6 +97,7 @@ class DynamoModel(pydantic.BaseModel):
 
     _table: Table | None = None
     _checkpoint: dict | None = None
+    _stored_mappings: frozenset[str] = frozenset()
 
     @classmethod
     def default_table(cls, table: Table | None = None) -> Table:
@@ -470,7 +473,7 @@ class DynamoModel(pydantic.BaseModel):
 
         # Set what changed since the checkpoint and remove what's gone, if anything
         expression = _UpdateExpression()
-        if expression.add_changes(checkpoint, item):
+        if expression.add_changes(checkpoint, item, self._stored_mappings):
             return {
                 "Key": key,
                 **expression.arguments(),
@@ -555,10 +558,11 @@ class DynamoModel(pydantic.BaseModel):
 
         If the model has a checkpoint for the table (e.g. from `get`, `query` or a
         previous `put`), only the attributes changed since are updated, and nothing is
-        sent if none have. Otherwise the whole item is put, replacing any existing
-        item. Writing to the attached table then checkpoints the model; writing to
-        another table is a one-off put that leaves the attachment and checkpoint as
-        they are.
+        sent if none have. A `dict[K, Model]` field has only its changed entries
+        updated, keeping those other writers have added. Otherwise the whole item is
+        put, replacing any existing item. Writing to the attached table then checkpoints
+        the model; writing to another table is a one-off put that leaves the attachment
+        and checkpoint as they are.
 
         Args:
             table: The table to write to; defaults to the table the model is attached
@@ -579,8 +583,16 @@ class DynamoModel(pydantic.BaseModel):
         item = self._item()
         attached = table is self._table
 
+        # The mappings the item will have: all after a whole put, or those it sets
+        mappings = self._fields.stored_mappings(type(self).model_fields)
+
         try:
             if allow_update and attached and self._checkpoint is not None:
+                mappings = self._stored_mappings | {
+                    name
+                    for name in mappings
+                    if item.get(name) != self._checkpoint.get(name)
+                }
                 # Update only what changed since the checkpoint
                 arguments = self._update_arguments(item)
                 if arguments is not None:
@@ -609,6 +621,7 @@ class DynamoModel(pydantic.BaseModel):
         # The attached table now holds this state, so it's the new baseline for changes
         if attached:
             self._checkpoint = item
+            self._stored_mappings = mappings
         return self
 
     def delete(self, table: Table | None = None) -> Self:
@@ -989,6 +1002,8 @@ class DynamoModel(pydantic.BaseModel):
     def checkpoint(self):
         """Record the model's current stored item, against which `put` finds changes."""
         self._checkpoint = self._item()
+        # A field left to its default has no map in the item to change the entries of
+        self._stored_mappings = self._fields.stored_mappings(self.model_fields_set)
 
     model_config = pydantic.ConfigDict(
         arbitrary_types_allowed=True,
