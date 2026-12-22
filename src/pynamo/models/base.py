@@ -816,7 +816,9 @@ class DynamoModel(pydantic.BaseModel):
             self, "__pydantic_fields_set__", set(updated.__pydantic_fields_set__)
         )
         self.attach(table)
+        # Take the stored mappings too, as the patch may have created one
         self._checkpoint = updated._checkpoint
+        self._stored_mappings = updated._stored_mappings
         return self
 
     @classmethod

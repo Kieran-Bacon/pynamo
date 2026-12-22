@@ -416,6 +416,20 @@ def test_put_sets_a_mapping_the_item_does_not_hold_whole(read_case, table):
     assert _sent(table) == ("SET #u0.#u1 = :u0", ["Files", "b"], [b])
 
 
+def test_put_after_a_patch_creating_a_mapping_sets_entries_alone(read_case, table):
+    # The patch creates the map, so the item holds it for the next put
+    case = read_case()
+    a = {"name": "a", "tags": []}
+    stored = {"PK": "CASE#c1", "SK": "CASE", "case_id": "c1", "Files": {"a": a}}
+    table.update_item.return_value = {"Attributes": stored}
+    case.patch({"files": {"a": File(name="a")}})
+
+    case.files["b"] = File(name="b")
+    case.put()
+    b = {"name": "b", "tags": []}
+    assert _sent(table) == ("SET #u0.#u1 = :u0", ["Files", "b"], [b])
+
+
 def test_a_whole_put_stores_every_mapping(table):
     case = Case(case_id="c1").attach(table).put()
     case.files["a"] = File(name="a")
