@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.1.0b13] - 2026-12-22
+
+### Fixed
+
+- `DynamoModel.put` after a `patch` that created a `dict[K, Model]` field updates only the changed entries. It sent the whole mapping, which could overwrite entries other writers had added.
+
 ## [0.1.0b12] - 2026-12-22
 
 ### Added
