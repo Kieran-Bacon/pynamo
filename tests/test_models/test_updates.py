@@ -1,4 +1,4 @@
-"""Tests for partial updates with `DynamoModel.update` and `pynamo.models.updates`."""
+"""Tests for partial updates with `DynamoModel.update`, `.patch` and `pynamo.models.updates`."""
 
 import traceback
 
@@ -265,3 +265,179 @@ def test_a_missing_item_is_a_key_error(table):
     )
     with pytest.raises(ItemNotFoundError, match="Could not find entry"):
         Account.update(ACCOUNT_KEY, {"likes": 1}, table=table)
+
+
+def test_patch_updates_the_models_item_and_takes_the_stored_state(table):
+    account = Account(account_id="a1", plan="pro", region="us").attach(table)
+    table.update_item.return_value = {"Attributes": ACCOUNT_ITEM | {"likes": 4}}
+
+    assert account.patch({"likes": Increment(1)}) is account
+
+    # The update is found by the model's key and applied by DynamoDB
+    arguments = table.update_item.call_args.kwargs
+    assert arguments["Key"] == {"PK": "ACCOUNT#a1", "SK": "ACCOUNT"}
+    assert "if_not_exists" in arguments["UpdateExpression"]
+
+    # Unsaved local values are replaced by the stored item
+    assert (account.plan, account.region, account.likes) == ("free", "eu", 4)
+    assert account._table is table
+    assert account._checkpoint == account._item()
+
+
+def test_patch_attaches_the_model_to_the_table_given(table):
+    account = Account(account_id="a1", plan="free", region="eu")
+
+    account.patch({"likes": 1}, table=table)
+
+    assert account._table is table
+    assert account._checkpoint is not None
+
+
+def test_patch_rejects_invalid_changes_without_changing_the_model(table):
+    account = Account(account_id="a1", plan="free", region="eu").attach(table)
+
+    with pytest.raises(pydantic.ValidationError):
+        account.patch({"likes": -1})
+
+    table.update_item.assert_not_called()
+    assert account.likes == 0
+
+
+def test_patch_of_a_missing_item_is_a_key_error(table):
+    table.update_item.side_effect = botocore.exceptions.ClientError(
+        {"Error": {"Code": "ConditionalCheckFailedException", "Message": "no"}},
+        "UpdateItem",
+    )
+    account = Account(account_id="a1", plan="free", region="eu")
+
+    with pytest.raises(ItemNotFoundError, match="Could not find entry"):
+        account.patch({"likes": 1}, table=table)
+
+
+# Putting mappings of models
+
+
+class File(pydantic.BaseModel):
+    """A file in a case."""
+
+    name: str
+    tags: list[str] = []
+
+
+class Case(DynamoModel):
+    """A case whose files are stored under an alias, beside dicts put whole."""
+
+    case_id: str
+    files: dict[str, File] = pydantic.Field(default={}, alias="Files")
+    archive: dict[str, File | None] | None = None
+    counts: dict[str, int] = pydantic.Field(default={})
+
+    class Meta:
+        indexes = single_table_indexes(base=("CASE#{case_id}", "CASE"))
+
+
+@pytest.fixture
+def read_case(table):
+    """Read a separate copy of case c1, stored with the given attributes."""
+
+    def read_case(**attributes) -> Case:
+        item = {"PK": "CASE#c1", "SK": "CASE", "case_id": "c1", **attributes}
+        table.get_item.return_value = {"Item": item}
+        return Case.get({"case_id": "c1"}, table=table)
+
+    return read_case
+
+
+def _sent(table) -> tuple[str, list[str], list]:
+    """Get the last update's expression, and its names and values in order."""
+    arguments = table.update_item.call_args.kwargs
+    return (
+        arguments["UpdateExpression"],
+        list(arguments["ExpressionAttributeNames"].values()),
+        list(arguments.get("ExpressionAttributeValues", {}).values()),
+    )
+
+
+def test_put_changes_only_the_entries_that_differ(read_case, table):
+    case = read_case(Files={"a": {"name": "a"}, "b": {"name": "b"}, "c": {"name": "c"}})
+    case.files["a"].tags.append("new")
+    del case.files["b"]
+    # Keys may hold any characters, as they're sent as placeholders
+    case.files["d.e #1"] = File(name="d")
+    case.put()
+
+    assert _sent(table) == (
+        "SET #u0.#u1 = :u0, #u0.#u2 = :u1 REMOVE #u0.#u3",
+        ["Files", "a", "d.e #1", "b"],
+        [{"name": "a", "tags": ["new"]}, {"name": "d", "tags": []}],
+    )
+
+    # The new state is checkpointed, so putting again sends nothing
+    case.put()
+    table.update_item.assert_called_once()
+
+
+def test_copies_adding_different_entries_do_not_touch_each_others(read_case, table):
+    first, second = read_case(Files={}), read_case(Files={})
+    first.files["a"] = File(name="a")
+    second.files["b"] = File(name="b")
+
+    first.put()
+    entry = {"name": "a", "tags": []}
+    assert _sent(table) == ("SET #u0.#u1 = :u0", ["Files", "a"], [entry])
+    second.put()
+    entry = {"name": "b", "tags": []}
+    assert _sent(table) == ("SET #u0.#u1 = :u0", ["Files", "b"], [entry])
+
+
+def test_put_removes_the_last_entry_leaving_an_empty_map(read_case, table):
+    case = read_case(Files={"a": {"name": "a"}})
+    case.files = {}
+    case.put()
+
+    assert _sent(table) == ("REMOVE #u0.#u1", ["Files", "a"], [])
+
+
+def test_put_sets_a_mapping_the_item_does_not_hold_whole(read_case, table):
+    # The item was stored before the field was added, so has no map to add entries to
+    case = read_case()
+    case.put()
+    table.update_item.assert_not_called()
+
+    case.files["a"] = File(name="a")
+    case.put()
+    a = {"name": "a", "tags": []}
+    assert _sent(table) == ("SET #u0 = :u0", ["Files"], [{"a": a}])
+
+    # The item now holds the map, so later entries are set alone
+    case.files["b"] = File(name="b")
+    case.put()
+    b = {"name": "b", "tags": []}
+    assert _sent(table) == ("SET #u0.#u1 = :u0", ["Files", "b"], [b])
+
+
+def test_a_whole_put_stores_every_mapping(table):
+    case = Case(case_id="c1").attach(table).put()
+    case.files["a"] = File(name="a")
+    case.put()
+
+    assert _sent(table)[:2] == ("SET #u0.#u1 = :u0", ["Files", "a"])
+
+
+def test_put_sets_mappings_to_and_from_none_whole(read_case, table):
+    case = read_case(archive=None)
+    case.archive = {"a": None}
+    case.put()
+    assert _sent(table) == ("SET #u0 = :u0", ["archive"], [{"a": None}])
+
+    case.archive = None
+    case.put()
+    assert _sent(table) == ("SET #u0 = :u0", ["archive"], [None])
+
+
+def test_put_sets_other_dicts_whole(read_case, table):
+    case = read_case(counts={"a": 1})
+    case.counts["b"] = 2
+    case.put()
+
+    assert _sent(table) == ("SET #u0 = :u0", ["counts"], [{"a": 1, "b": 2}])

@@ -32,6 +32,7 @@ from .exceptions import (
     ResolverNotFoundError,
     SchemaError,
     UnsupportedCallerError,
+    UnsupportedError,
     UserPoolNotAllowedError,
 )
 from .router import Router
@@ -68,5 +69,6 @@ __all__ = [
     "Router",
     "SchemaError",
     "UnsupportedCallerError",
+    "UnsupportedError",
     "UserPoolNotAllowedError",
 ]

@@ -4,7 +4,8 @@ Subclasses declare their storage settings in a nested `Meta` class (see `.meta`)
 `indexes` describe the table's keys (see `.indexes`). They gain `get` (or `find`, which
 returns None for a missing item), `query` and `scan`, which return one page, with
 `query_pages` and `scan_pages` to read every page (see
-`.conditions` for comparators), `update` (see `.updates` for actions) and `attach` /
+`.conditions` for comparators), `update` (see `.updates` for actions), or `patch` on a
+model already in hand, and `attach` /
 `checkpoint` for change tracking. Every method takes a table, which defaults to the
 `Meta.table` or the one set with `default_table`.
 """
@@ -86,6 +87,8 @@ class DynamoModel(pydantic.BaseModel):
         _default_table: The table used when none is given, set with `default_table`
         _table: The table the model is attached to, if any
         _checkpoint: The stored item when last checkpointed, which `put` diffs against
+        _stored_mappings: The mappings of models the stored item has, which `put`
+            changes entry by entry
     """
 
     _meta: ClassVar[DynamoMeta]
@@ -95,6 +98,7 @@ class DynamoModel(pydantic.BaseModel):
 
     _table: Table | None = None
     _checkpoint: dict | None = None
+    _stored_mappings: frozenset[str] = frozenset()
 
     @classmethod
     def default_table(cls, table: Table | None = None) -> Table:
@@ -470,7 +474,7 @@ class DynamoModel(pydantic.BaseModel):
 
         # Set what changed since the checkpoint and remove what's gone, if anything
         expression = _UpdateExpression()
-        if expression.add_changes(checkpoint, item):
+        if expression.add_changes(checkpoint, item, self._stored_mappings):
             return {
                 "Key": key,
                 **expression.arguments(),
@@ -555,10 +559,11 @@ class DynamoModel(pydantic.BaseModel):
 
         If the model has a checkpoint for the table (e.g. from `get`, `query` or a
         previous `put`), only the attributes changed since are updated, and nothing is
-        sent if none have. Otherwise the whole item is put, replacing any existing
-        item. Writing to the attached table then checkpoints the model; writing to
-        another table is a one-off put that leaves the attachment and checkpoint as
-        they are.
+        sent if none have. A `dict[K, Model]` field has only its changed entries
+        updated, keeping those other writers have added. Otherwise the whole item is
+        put, replacing any existing item. Writing to the attached table then checkpoints
+        the model; writing to another table is a one-off put that leaves the attachment
+        and checkpoint as they are.
 
         Args:
             table: The table to write to; defaults to the table the model is attached
@@ -579,8 +584,16 @@ class DynamoModel(pydantic.BaseModel):
         item = self._item()
         attached = table is self._table
 
+        # The mappings the item will have: all after a whole put, or those it sets
+        mappings = self._fields.stored_mappings(type(self).model_fields)
+
         try:
             if allow_update and attached and self._checkpoint is not None:
+                mappings = self._stored_mappings | {
+                    name
+                    for name in mappings
+                    if item.get(name) != self._checkpoint.get(name)
+                }
                 # Update only what changed since the checkpoint
                 arguments = self._update_arguments(item)
                 if arguments is not None:
@@ -609,6 +622,7 @@ class DynamoModel(pydantic.BaseModel):
         # The attached table now holds this state, so it's the new baseline for changes
         if attached:
             self._checkpoint = item
+            self._stored_mappings = mappings
         return self
 
     def delete(self, table: Table | None = None) -> Self:
@@ -762,6 +776,48 @@ class DynamoModel(pydantic.BaseModel):
         new_obj.attach(table)
         new_obj.checkpoint()
         return new_obj
+
+    def patch(self, changes: Mapping[str, Any], table: Table | None = None) -> Self:
+        """Update this model's item with `changes`, as `update` does, then take its state.
+
+        The item is found by the primary key generated from the model. Once DynamoDB
+        has applied the changes, the model takes the whole stored item and is
+        attached to the table and checkpointed. So local edits not yet `put` are
+        replaced by the stored values. E.g.
+
+            post = Post.get({"user_id": "u1", "post_id": "p1"})
+            post.patch({"title": "New", "likes": Increment(1)})
+
+        Args:
+            changes: The new values of the other attributes, by name, as for `update`
+            table: The table to update; defaults to the table the model is attached
+                to, else the default table
+
+        Returns:
+            This model, for chaining
+
+        Raises:
+            TypeError: If a changed field doesn't exist on the model
+            ValueError: As for `update`
+            MissingAttributeError: If a changed index key needs a value that wasn't given
+            ItemNotFoundError: If no item has the model's primary key
+        """
+        table = table or self._table or self.default_table()
+
+        # Key templates may reference properties as well as fields, so read attributes
+        key = {
+            name: getattr(self, name) for name in self._meta.primary_index.attributes
+        }
+        updated = type(self).update(key, changes, table=table)
+
+        # Take the stored state directly, as assigning would re-run validation per field
+        self.__dict__.update(updated.__dict__)
+        object.__setattr__(
+            self, "__pydantic_fields_set__", set(updated.__pydantic_fields_set__)
+        )
+        self.attach(table)
+        self._checkpoint = updated._checkpoint
+        return self
 
     @classmethod
     def remove(
@@ -989,6 +1045,8 @@ class DynamoModel(pydantic.BaseModel):
     def checkpoint(self):
         """Record the model's current stored item, against which `put` finds changes."""
         self._checkpoint = self._item()
+        # A field left to its default has no map in the item to change the entries of
+        self._stored_mappings = self._fields.stored_mappings(self.model_fields_set)
 
     model_config = pydantic.ConfigDict(
         arbitrary_types_allowed=True,

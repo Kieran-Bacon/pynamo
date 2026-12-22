@@ -11,6 +11,7 @@ from pynamo.api import (
     NotCognitoUserError,
     NotIamCallerError,
     UnsupportedCallerError,
+    UnsupportedError,
 )
 from pynamo.api.callers import Request
 from pynamo.api.cognito import UserPools
@@ -117,6 +118,16 @@ def test_required_callers_raise_typed_errors():
     with pytest.raises(NotCognitoUserError):
         iam.require_cognito_user()
     with pytest.raises(UnsupportedCallerError):
+        api_key.require_caller()
+
+
+def test_unsupported_caller_is_an_unsupported_permission_error():
+    api_key = Request(_event(None), _POOLS)
+
+    # It can be caught as either an unsupported action or a permission failure
+    with pytest.raises(UnsupportedError):
+        api_key.require_caller()
+    with pytest.raises(PermissionError):
         api_key.require_caller()
 
 

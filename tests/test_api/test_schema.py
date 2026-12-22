@@ -4,15 +4,17 @@ import datetime
 import decimal
 import enum
 import textwrap
+from typing import Annotated, Any
 
 import pydantic
 import pytest
+import typing_extensions
 from pydantic.alias_generators import to_camel
 
 from pynamo.api import AppSyncEvent, Cognito, Iam, SchemaError
 from pynamo.api.auth import FieldAuth
 from pynamo.api.resolvers import Resolver
-from pynamo.api.schema import build_schema, print_sdl
+from pynamo.api.schema import PublishedTypes, build_schema, print_sdl
 from pynamo.models import DynamoModel, Page, single_table_indexes
 from pynamo.types import (
     UUID,
@@ -27,6 +29,9 @@ from pynamo.types import (
     UUID7Default,
     UUIDDefault,
 )
+
+_TYPES = PublishedTypes(to_camel)
+"""Every field published, with camelCase names."""
 
 
 class Post(DynamoModel):
@@ -75,7 +80,7 @@ class Node(pydantic.BaseModel):
 
 def _sdl(*resolvers: Resolver) -> str:
     """Build a schema from resolvers with camelCase names and print it as SDL."""
-    return print_sdl(build_schema(resolvers, to_camel))
+    return print_sdl(build_schema(resolvers, _TYPES))
 
 
 def test_docs_example():
@@ -253,7 +258,7 @@ def test_unsupported_field_names_its_path():
         raise NotImplementedError
 
     with pytest.raises(SchemaError, match="Holder.value: union types aren't supported"):
-        build_schema([Resolver(holder, "Query", "holder")], to_camel)
+        build_schema([Resolver(holder, "Query", "holder")], _TYPES)
 
 
 def test_names_that_collide_are_rejected():
@@ -265,7 +270,7 @@ def test_names_that_collide_are_rejected():
         raise NotImplementedError
 
     with pytest.raises(SchemaError, match="more than one field named 'userId'"):
-        build_schema([Resolver(clash, "Query", "clash")], to_camel)
+        build_schema([Resolver(clash, "Query", "clash")], _TYPES)
 
 
 def test_a_query_is_required():
@@ -273,7 +278,7 @@ def test_a_query_is_required():
         raise NotImplementedError
 
     with pytest.raises(SchemaError, match="at least one query"):
-        build_schema([Resolver(update, "Mutation", "update")], to_camel)
+        build_schema([Resolver(update, "Mutation", "update")], _TYPES)
 
 
 # Authorisation directives
@@ -322,7 +327,7 @@ def _auth_schema():
             Resolver(sites, "Query", "sites", auth=staff),
             Resolver(owner, "Query", "owner", auth=service),
         ],
-        to_camel,
+        _TYPES,
     )
 
 
@@ -355,7 +360,7 @@ def test_types_get_no_directives_for_a_user_pool_alone():
 
     auth = FieldAuth((Cognito(groups=["Owner"]),))
     sdl = print_sdl(
-        build_schema([Resolver(sites, "Query", "sites", auth=auth)], to_camel),
+        build_schema([Resolver(sites, "Query", "sites", auth=auth)], _TYPES),
         multi_auth=False,
     )
 
@@ -371,7 +376,7 @@ def test_aws_scalars_are_left_out_of_the_printed_schema():
     def at() -> datetime.datetime:
         raise NotImplementedError
 
-    sdl = print_sdl(build_schema([Resolver(at, "Query", "at")], to_camel))
+    sdl = print_sdl(build_schema([Resolver(at, "Query", "at")], _TYPES))
 
     assert sdl == "type Query {\n  at: AWSDateTime!\n}"
 
@@ -437,3 +442,139 @@ def test_explicit_descriptions_win_over_docstrings():
 
     assert '"""Given explicitly"""' in sdl
     assert "From the docstring" not in sdl
+
+
+# Mappings of models
+
+
+def _returning(annotation) -> Resolver:
+    """Create a query returning a type, named after nothing in particular."""
+
+    def query() -> annotation:
+        raise NotImplementedError
+
+    return Resolver(query, "Query", "query")
+
+
+type Owners = dict[UUID, Owner]
+type Tree = dict[str, Tree] | list[Tree] | int
+type OwnerTree = dict[str, OwnerTree] | Owner
+type Listed[T] = list[T]
+# As older libraries declare aliases, whose class differs from the built-in one
+Backported = typing_extensions.TypeAliasType("Backported", list[Owner])  # noqa: UP040
+
+
+def test_mappings_of_models_become_lists_of_entries():
+    class Fleet(pydantic.BaseModel):
+        owners: Owners
+        former: dict[UUID4, Owner] | None = None
+        colours: dict[Colour, Node | None]
+
+        @property
+        def equipment(self) -> dict[str, Equipment]:
+            """Equipment by serial."""
+            return {}
+
+    sdl = _sdl(_returning(Fleet))
+
+    # Mappings with the same GraphQL types share an entry type
+    assert "owners: [OwnerEntry!]!" in sdl
+    assert "former: [OwnerEntry!]\n" in sdl
+    assert "equipment: [EquipmentEntry!]!" in sdl
+    assert (
+        textwrap.dedent("""\
+            type OwnerEntry {
+              \"\"\"The entry's key\"\"\"
+              key: ID!
+              \"\"\"The entry's value\"\"\"
+              value: Owner!
+            }""")
+        in sdl
+    )
+    assert "key: Colour!" in sdl
+    assert "value: Node\n" in sdl
+
+
+def test_resolvers_can_return_mappings():
+    assert "query: [OwnerEntry!]!" in _sdl(_returning(dict[str, Owner]))
+
+
+def test_mappings_with_different_keys_clash():
+    class Fleet(pydantic.BaseModel):
+        owners: dict[str, Owner]
+        former: dict[UUID, Owner]
+
+    with pytest.raises(
+        SchemaError, match=r"dict\[ID!, Owner!\] and dict\[String!, Owner!\] both map"
+    ):
+        _sdl(_returning(Fleet))
+
+
+def test_entry_names_clash_with_models():
+    class OwnerEntry(pydantic.BaseModel):
+        owners: dict[str, Owner]
+
+    with pytest.raises(SchemaError, match="both map to the GraphQL type 'OwnerEntry'"):
+        _sdl(_returning(OwnerEntry))
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        dict[str, list[Owner]],
+        dict[str, dict[str, Owner]],
+        dict[str, list[Owner | None] | None],
+        dict[str, Annotated[list[Owner], "metadata"]],
+        dict[str, Owners],
+        dict[str, Listed[Owner]],
+        dict[str, Backported],
+    ],
+)
+def test_models_cannot_be_nested_deeper_in_a_mapping(annotation):
+    with pytest.raises(SchemaError, match="can't nest them any deeper"):
+        _sdl(_returning(annotation))
+
+
+def test_mappings_of_unions_holding_models_are_unsupported():
+    for annotation in (dict[str, Owner | int], dict[str, OwnerTree]):
+        with pytest.raises(SchemaError, match="union types aren't supported"):
+            _sdl(_returning(annotation))
+
+
+def test_mappings_of_models_cannot_be_inputs():
+    class Fleet(pydantic.BaseModel):
+        owners: dict[str, Owner]
+
+    def direct(owners: dict[str, Owner]) -> str:
+        raise NotImplementedError
+
+    def nested(fleet: Fleet) -> str:
+        raise NotImplementedError
+
+    for resolver in (direct, nested):
+        with pytest.raises(SchemaError, match="can't be used as an input"):
+            _sdl(Resolver(resolver, "Query", "query"))
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        dict,
+        dict[str, Any],
+        dict[str, int | str],
+        dict[str, list[dict[str, int]]],
+        dict[str, pydantic.JsonValue],
+        dict[str, Tree],
+    ],
+)
+def test_other_dicts_stay_json(annotation):
+    assert _sdl(_returning(annotation)) == "type Query {\n  query: AWSJSON!\n}"
+
+
+def test_entries_and_their_models_get_every_mode_reaching_them():
+    resolver = _returning(dict[str, Site])
+    schema = build_schema([resolver], _TYPES, FieldAuth((Cognito(), Iam())))
+    sdl = print_sdl(schema, multi_auth=True)
+
+    for name in ("SiteEntry", "Site", "Equipment", "Owner"):
+        assert f"type {name} @aws_cognito_user_pools @aws_iam {{" in sdl

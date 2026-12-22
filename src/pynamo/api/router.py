@@ -13,7 +13,8 @@ router is then used as the Lambda handler:
 
 Each event names the field it resolves, so it's dispatched straight to that field's
 resolver; the GraphQL query isn't parsed or executed again. Middleware registered on the
-router runs before each resolver, to refuse callers or attach their record. `sdl()` prints the schema
+router runs before each resolver, to refuse callers or attach their record.
+`Router.type` hides a model's stored-only fields from the API. `sdl()` prints the schema
 to deploy the AppSync API with.
 """
 
@@ -22,8 +23,9 @@ import inspect
 import logging
 from collections.abc import Collection, Mapping, Sequence
 from types import FunctionType
-from typing import Any, Protocol
+from typing import Any, Protocol, overload
 
+import pydantic
 from graphql import GraphQLSchema
 from pydantic.alias_generators import to_camel
 
@@ -34,9 +36,13 @@ from .cognito import UserPools
 from .events import AppSyncEvent
 from .exceptions import ResolverNotFoundError, SchemaError
 from .resolvers import Operation, Resolver
-from .schema import NameConverter, build_schema, print_sdl
+from .schema import NameConverter, PublishedTypes, build_schema, print_sdl
 
 log = logging.getLogger(__name__)
+
+# Named here because `Router.type` hides the built-in `type` in the class's annotations
+type _ModelClass = type[pydantic.BaseModel]
+"""A pydantic model class."""
 
 
 class _Decorator(Protocol):
@@ -44,6 +50,14 @@ class _Decorator(Protocol):
 
     def __call__[F: FunctionType](self, func: F, /) -> F:
         """Register `func` and return it."""
+        ...
+
+
+class _TypeDecorator(Protocol):
+    """A decorator that registers a model and returns it unchanged."""
+
+    def __call__[M: _ModelClass](self, model: M, /) -> M:
+        """Register `model` and return it."""
         ...
 
 
@@ -72,8 +86,6 @@ class Router:
     """Registers resolvers for an AppSync API and resolves its Lambda events.
 
     Attributes:
-        name_converter: Converts Python names to GraphQL field, argument and resolver
-            names
         user_pools: The Cognito user pools the API accepts, by name
         default_auth: The authorisation modes of resolvers that don't list their own,
             or None
@@ -83,8 +95,10 @@ class Router:
             pool, which changes the directives printed
         middleware: The middleware run, in order, before resolvers that don't list
             their own, or None
+        _types: The name converter, and the fields published for each model
         _resolvers: Each resolver, by its root type and GraphQL name
-        _schema: The schema built from the resolvers, until another is registered
+        _schema: The schema built from the resolvers, until another, or a type, is
+            registered
         _pools_checked: Whether the pool names the resolvers use have been checked since
             the last resolver was added
     """
@@ -126,7 +140,7 @@ class Router:
             ValueError: If two user pool names share an ID
         """
         # `str` returns a string unchanged, so it keeps the Python names
-        self.name_converter: NameConverter = name_converter or str
+        self._types = PublishedTypes(name_converter or str)
         self.user_pools = UserPools(user_pools)
         self.default_auth = FieldAuth.of(default_auth)
         self.enforce_auth = enforce_auth
@@ -152,6 +166,17 @@ class Router:
         self._schema = None
         self._pools_checked = False
         log.debug("Registered resolver %s.%s", resolver.operation, resolver.name)
+
+    def _add_type(self, model: _ModelClass, exclude: Collection[str]) -> None:
+        """Hide fields of a model, dropping the cached schema.
+
+        Raises:
+            SchemaError: If the model or the names to exclude aren't valid, or the model
+                is already registered
+        """
+        self._types.exclude(model, exclude)
+        self._schema = None
+        log.debug("Registered type %s", model.__name__)
 
     def _register(
         self,
@@ -214,6 +239,11 @@ class Router:
                 )
         self._pools_checked = True
 
+    @property
+    def name_converter(self) -> NameConverter:
+        """Converts Python names to GraphQL field, argument and resolver names."""
+        return self._types.converter
+
     def query(
         self,
         name: str | None = None,
@@ -274,17 +304,63 @@ class Router:
             "Mutation", name, description, deprecation_reason, auth, middleware
         )
 
-    def include_router(self, router: Router) -> None:
-        """Add another router's resolvers to this one.
+    @overload
+    def type[M: _ModelClass](self, model: M, *, exclude: Collection[str]) -> M:
+        """Register a model directly."""
 
-        The resolvers are copied, so ones registered on `router` afterwards aren't
-        included. Resolvers without their own authorisation modes take `router`'s
-        `default_auth` if it has one, and otherwise this router's; likewise resolvers
-        without their own middleware take `router`'s `middleware`.
+    @overload
+    def type(self, *, exclude: Collection[str]) -> _TypeDecorator:
+        """Create a decorator registering a model."""
+
+    def type(
+        self, model: _ModelClass | None = None, *, exclude: Collection[str]
+    ) -> _ModelClass | _TypeDecorator:
+        """Hide fields of a pydantic model, such as stored-only ones, from the API. E.g.
+
+            router.type(Evidence, exclude=["file_key"])
+
+            @router.type(exclude=["internal_note"])
+            class Device(BaseModel): ...
+
+        The fields are left out of the model's object and input types, results and
+        accepted arguments, for every resolver of this router and any including it. They
+        are hidden from the model's subclasses too.
+
+        Args:
+            model: The model, or None to use the result as a class decorator
+            exclude: The Python names of the fields or public annotated properties
+
+        Returns:
+            The model unchanged, or the decorator, which returns it unchanged
 
         Raises:
-            SchemaError: If the routers convert names differently, or a resolver's
-                name is already taken
+            SchemaError: If `model` isn't a pydantic model or is already registered, or
+                `exclude` is a string or names something the model doesn't publish
+        """
+
+        def register[M: _ModelClass](model: M) -> M:
+            """Register `model` and return it unchanged.
+
+            Raises:
+                SchemaError: As `type` does
+            """
+            self._add_type(model, exclude)
+            return model
+
+        return register if model is None else register(model)
+
+    def include_router(self, router: Router) -> None:
+        """Add another router's resolvers and type settings to this one.
+
+        Both are copied, so ones registered on `router` afterwards aren't included. A
+        type's settings apply to every resolver of this router. Resolvers without their
+        own authorisation modes take `router`'s `default_auth` if it has one, and
+        otherwise this router's; likewise resolvers without their own middleware take
+        `router`'s `middleware`.
+
+        Raises:
+            SchemaError: If the routers convert names differently, a resolver's name is
+                already taken, or both have settings for the same type
         """
         # Resolver names were converted when registered, so must match this router's
         if router.name_converter is not self.name_converter:
@@ -296,6 +372,8 @@ class Router:
             if resolver.middleware is None and router.middleware is not None:
                 resolver = dataclasses.replace(resolver, middleware=router.middleware)
             self._add(resolver)
+        for model, excluded in router._types.excluded.items():
+            self._add_type(model, excluded)
 
     def schema(self) -> GraphQLSchema:
         """Build the GraphQL schema of the registered resolvers, reusing it until changed.
@@ -308,7 +386,7 @@ class Router:
             log.debug("Building the schema from %s resolvers", len(self._resolvers))
             self._check_pools()
             self._schema = build_schema(
-                self._resolvers.values(), self.name_converter, self.default_auth
+                self._resolvers.values(), self._types, self.default_auth
             )
         return self._schema
 
@@ -385,9 +463,7 @@ class Router:
         if self.enforce_auth and auth is not None:
             auth.check(request.caller, f"{resolver.operation}.{resolver.name}")
 
-        kwargs = decode_arguments(
-            resolver, event.get("arguments") or {}, self.name_converter
-        )
+        kwargs = decode_arguments(resolver, event.get("arguments") or {}, self._types)
         # Run the checks, which may attach the caller's record, once arguments are valid
         middleware = (
             resolver.middleware if resolver.middleware is not None else self.middleware
@@ -404,5 +480,5 @@ class Router:
             result,
             resolver.return_annotation,
             info["selectionSetList"],
-            self.name_converter,
+            self._types,
         )

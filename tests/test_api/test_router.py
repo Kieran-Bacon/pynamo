@@ -209,6 +209,205 @@ def test_included_name_converters_must_match(router):
         router.include_router(Router(name_converter=None))
 
 
+def test_included_type_settings_are_copied(router):
+    files = _evidence_router()
+    router.include_router(files)
+
+    # Settings apply to the whole router, and later ones aren't included
+    files.type(Post, exclude=["content"])
+    assert "fileKey" not in router.sdl()
+    assert "content: String!" in router.sdl()
+    event = _event("Query", "getEvidence", {}, ["filename", "fileKey"])
+    assert router(event) == {"filename": "a.pdf"}
+
+
+def test_included_type_settings_must_not_clash(router):
+    router.type(Evidence, exclude=["filename"])
+
+    with pytest.raises(SchemaError, match="Evidence is already registered"):
+        router.include_router(_evidence_router())
+
+
+# Type settings
+
+
+class Evidence(pydantic.BaseModel):
+    """A file, whose storage key is internal."""
+
+    filename: str
+    file_key: str = ""
+
+    @property
+    def location(self) -> str:
+        """Fails, to show it's never read once hidden."""
+        raise AssertionError("read a hidden property")
+
+
+def _evidence_router() -> Router:
+    """Create a router hiding where evidence is stored, returning and taking it."""
+    router = Router()
+    router.type(Evidence, exclude=["file_key", "location"])
+
+    @router.query()
+    def get_evidence() -> Evidence:
+        return Evidence(filename="a.pdf", file_key="secret")
+
+    @router.query()
+    def list_evidence() -> Page[Evidence]:
+        return Page(items=[get_evidence()])
+
+    @router.mutation()
+    def save_evidence(evidence: Evidence) -> str:
+        return evidence.file_key
+
+    return router
+
+
+def test_type_returns_the_class_from_both_forms():
+    router = Router()
+
+    @router.type(exclude=["internal_note"])
+    class Device(pydantic.BaseModel):
+        name: str
+        internal_note: str
+        owner: Owner  # Defined later, so the model is incomplete when registered
+
+    class Owner(pydantic.BaseModel):
+        name: str
+
+    @router.query()
+    def device() -> Device:
+        raise NotImplementedError
+
+    Device.model_rebuild(_types_namespace={"Owner": Owner})
+    assert isinstance(Device, type)
+    assert router.type(Evidence, exclude=["file_key"]) is Evidence
+    assert "type Device {\n  name: String!\n  owner: Owner!\n}" in router.sdl()
+
+
+def test_excluded_fields_are_left_out_of_every_type():
+    sdl = _evidence_router().sdl()
+
+    assert "type Evidence {\n  filename: String!\n}" in sdl
+    assert "input EvidenceInput {\n  filename: String!\n}" in sdl
+    assert "items: [Evidence!]!" in sdl
+
+
+def test_excluded_fields_are_never_returned():
+    router = _evidence_router()
+    names = ["filename", "fileKey", "location"]
+
+    assert router(_event("Query", "getEvidence", {}, names)) == {"filename": "a.pdf"}
+    selection = ["items", *(f"items/{name}" for name in names)]
+    assert router(_event("Query", "listEvidence", {}, selection)) == {
+        "items": [{"filename": "a.pdf"}]
+    }
+
+
+def test_excluded_fields_are_not_accepted():
+    router = _evidence_router()
+    evidence = {"filename": "a.pdf"}
+    event = _event("Mutation", "saveEvidence", {"evidence": evidence}, [])
+    assert router(event) == ""
+
+    evidence["fileKey"] = "chosen"
+    with pytest.raises(ArgumentError, match="Evidence has no field 'fileKey'"):
+        router(event)
+
+
+def test_exclusions_apply_to_subclasses_with_their_own():
+    class Photo(Evidence):
+        width: int
+        camera: str
+
+    router = _evidence_router()
+    router.type(Photo, exclude=["camera"])
+
+    @router.query()
+    def photo() -> Photo:
+        raise NotImplementedError
+
+    assert "type Photo {\n  filename: String!\n  width: Int!\n}" in router.sdl()
+
+
+def test_settings_belong_to_one_router():
+    hidden = _evidence_router()
+    shown = Router()
+
+    @shown.query()
+    def get_evidence() -> Evidence:
+        return Evidence(filename="a.pdf", file_key="k")
+
+    event = _event("Query", "getEvidence", {}, ["filename", "fileKey"])
+    assert hidden(event) == {"filename": "a.pdf"}
+    assert shown(event) == {"filename": "a.pdf", "fileKey": "k"}
+
+
+def test_registering_a_type_drops_what_was_cached():
+    router = Router()
+
+    @router.query()
+    def get_evidence() -> Evidence:
+        return Evidence(filename="a.pdf", file_key="k")
+
+    event = _event("Query", "getEvidence", {}, ["filename", "fileKey"])
+    assert "fileKey" in router(event)
+    assert "fileKey" in router.sdl()
+
+    router.type(Evidence, exclude=["file_key"])
+    assert "fileKey" not in router(event)
+    assert "fileKey" not in router.sdl()
+
+
+@pytest.mark.parametrize(
+    "model, exclude, message",
+    [
+        (Evidence, ["fileKey"], "Evidence publishes no field or property named"),
+        (Page[Evidence], ["errors"], "publishes no field or property named 'errors'"),
+        (Evidence, "file_key", "not a string"),
+        (dict, ["file_key"], "only pydantic models"),
+        ("Evidence", ["file_key"], "only pydantic models"),
+    ],
+)
+def test_invalid_type_settings_are_rejected(model, exclude, message):
+    with pytest.raises(SchemaError, match=message):
+        Router().type(model, exclude=exclude)
+    with pytest.raises(SchemaError, match=message):
+        Router().type(exclude=exclude)(model)
+
+
+def test_a_type_is_only_registered_once():
+    router = _evidence_router()
+    with pytest.raises(SchemaError, match="Evidence is already registered"):
+        router.type(Evidence, exclude=["filename"])
+
+
+def test_required_fields_of_inputs_cannot_be_excluded():
+    router = Router()
+    router.type(Post, exclude=["content"])
+
+    @router.query()
+    def save(posts: list[Post]) -> str:
+        raise NotImplementedError
+
+    with pytest.raises(SchemaError, match="Post.content is required but excluded"):
+        router.sdl()
+
+
+def test_exclusions_apply_within_mappings():
+    router = _evidence_router()
+
+    @router.query()
+    def evidence_by_id() -> dict[str, Evidence]:
+        return {"e1": Evidence(filename="a.pdf", file_key="secret")}
+
+    selection = ["key", "value", "value/filename", "value/fileKey"]
+    assert "evidenceById: [EvidenceEntry!]!" in router.sdl()
+    assert router(_event("Query", "evidenceById", {}, selection)) == [
+        {"key": "e1", "value": {"filename": "a.pdf"}}
+    ]
+
+
 # Dispatching events
 
 
